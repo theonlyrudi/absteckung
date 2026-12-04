@@ -241,7 +241,7 @@ const NMEA = (() => {
     const d=parseInt(v.slice(0,deg),10), m=parseFloat(v.slice(deg));
     let x=d+m/60; if(h==='S'||h==='W') x=-x; return x;
   }
-  const num=v=>v===''||v==null?NaN:parseFloat(v);
+  const num=v=>v===''||v==null?NaN:parseFloat(String(v).replace(/^[A-Za-z]+/,'')); // Trimble: "EHT123.4"
   function parse(line){
     const at=line.indexOf('@GEINS,');
     if(at>=0){ // Stonex/IMU: @GEINS,Zeit,Breite,Länge,Höhe,vN,vE,vU,Richtung,Nick,Roll,…,Status,Stabhöhe*CS
