@@ -117,7 +117,16 @@ pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:
   <div class="card">
     <div class="row">
       <button id="btnKml" class="pri">KML laden</button>
+      <button id="btnPt">Punkt eingeben</button>
       <button id="btnClrT" style="flex:0 0 auto">Liste leeren</button>
+    </div>
+    <div id="ptForm" hidden style="margin-top:8px">
+      <label>Koordinaten (aus Google Maps einfügen, oder UTM Ost Nord)</label>
+      <div class="row"><input id="ptCoord" placeholder="52.52083, 13.40940" autocomplete="off" inputmode="text">
+        <button id="btnPaste" style="flex:0 0 auto">Einfügen</button></div>
+      <div class="row" style="margin-top:6px"><input id="ptName" placeholder="Name (optional)">
+        <button id="btnPtAdd" class="pri" style="flex:0 0 auto">Übernehmen</button></div>
+      <div id="ptInfo" class="hint" style="margin-top:4px">Google Maps: lange auf die Stelle tippen, dann oben die Koordinaten antippen – sie werden kopiert. Google-Koordinaten sind nur auf ca. 1–2 m genau.</div>
     </div>
     <input type="file" id="fileKml" accept=".kml,application/vnd.google-earth.kml+xml,text/xml" multiple hidden>
     <div class="row" style="margin-top:8px">
@@ -275,6 +284,39 @@ const NMEA = (() => {
   }
   const Q={0:'kein Fix',1:'Autonom',2:'DGPS',3:'PPS',4:'RTK Fix',5:'RTK Float',6:'Schätzung',7:'manuell',8:'Simulation',9:'SBAS'};
   return {parse, Q};
+})();
+
+const COORD = (() => {
+  // Liest „52.52083, 13.40940“, „52,52083 13,40940“, Grad/Min/Sek, Google-Links (@lat,lon / q=lat,lon) oder UTM „E N“
+  function dms(s){
+    const re=/(\d+(?:[.,]\d+)?)\s*°\s*(?:(\d+(?:[.,]\d+)?)\s*['′]\s*)?(?:(\d+(?:[.,]\d+)?)\s*(?:"|″|'')\s*)?([NSEOW])/gi;
+    const out=[]; let m;
+    while((m=re.exec(s))){const f=x=>x?parseFloat(x.replace(',','.')):0;
+      let v=f(m[1])+f(m[2])/60+f(m[3])/3600; const h=m[4].toUpperCase(); if(h==='S'||h==='W') v=-v; out.push({v,h});}
+    if(out.length!==2) return null;
+    const lat=out.find(o=>'NS'.includes(o.h)), lon=out.find(o=>'EOW'.includes(o.h));
+    return lat&&lon?{lat:lat.v,lon:lon.v}:null;
+  }
+  function parse(txt, zone){
+    let s=String(txt).trim(); if(!s) return null;
+    const url=s.match(/[@=]\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+    if(url) return {lat:+url[1],lon:+url[2],src:'geo'};
+    const d=dms(s); if(d) return {...d,src:'geo'};
+    let nums;
+    if(/\d,\d+\s*[;\s]\s*-?\d+,\d/.test(s)&&!/\d\.\d/.test(s)) nums=s.split(/[;\s]+/).map(x=>parseFloat(x.replace(',','.')));
+    else nums=s.replace(/[;,]/g,' ').split(/\s+/).map(Number);
+    nums=nums.filter(x=>isFinite(x));
+    if(nums.length<2) return null;
+    let [a,b]=nums;
+    if(Math.abs(a)<=90&&Math.abs(b)<=180) return {lat:a,lon:b,src:'geo'};
+    if(Math.abs(a)<=180&&Math.abs(b)<=90) return {lat:b,lon:a,src:'geo'};
+    // UTM: Ost/Nord (Ost ggf. mit Zonenvorsatz, z. B. 33415901), Reihenfolge erkennen
+    let E=a,N=b; if(a>1e6&&a<1e7&&b<1e6){E=b;N=a;}
+    let z=zone; if(E>1e7){z=Math.floor(E/1e6);E-=z*1e6;}
+    if(E>1e5&&E<1e6&&N>1e6&&N<1e7){const g=GEO.fromUTM(E,N,z); return {lat:g.lat,lon:g.lon,src:'utm',zone:z};}
+    return null;
+  }
+  return {parse};
 })();
 
 const KML = (() => {
@@ -757,6 +799,17 @@ $('fileKml').onchange=async e=>{
   store.set('targets',targets); store.set('shapes',shapes);
   toast(n+' Punkte geladen.');
   if(sel==null&&targets.length) selectT(0); else renderTargets();
+};
+$('btnPt').onclick=()=>{const f=$('ptForm');f.hidden=!f.hidden;if(!f.hidden)$('ptCoord').focus();};
+$('btnPaste').onclick=async()=>{try{$('ptCoord').value=await navigator.clipboard.readText();}catch(e){toast('Zwischenablage nicht lesbar – bitte lange ins Feld tippen und „Einfügen“ wählen.',true);}};
+$('btnPtAdd').onclick=()=>{
+  const c=COORD.parse($('ptCoord').value,S.zone);
+  if(!c){toast('Koordinaten nicht erkannt. Beispiel: 52.52083, 13.40940',true);return;}
+  const name=$('ptName').value.trim()||('G'+(targets.length+1));
+  targets.push({name,lat:c.lat,lon:c.lon,h:null,done:false}); store.set('targets',targets);
+  $('ptCoord').value=''; $('ptName').value=''; $('ptForm').hidden=true;
+  toast(name+' übernommen'+(c.src==='utm'?' (UTM Zone '+c.zone+')':'')+'.');
+  selectT(targets.length-1);
 };
 $('btnClrT').onclick=()=>{if(!targets.length||!confirm('Alle Absteckziele entfernen?'))return;targets=[];shapes=[];sel=null;store.set('targets',targets);store.set('shapes',shapes);store.set('sel',sel);renderTargets();renderNav();};
 function selectT(i){sel=i;buzzed=false;store.set('sel',sel);renderTargets();renderNav();scrollTo({top:0,behavior:'smooth'});}
