@@ -1,4 +1,4 @@
-# S900+ Absteckung
+# GNSS Absteckung
 
 Kleine Web-App (PWA) für Android/Chrome: Stonex S900+ per Bluetooth (Web Serial, NMEA) verbinden,
 Punkte aus KML abstecken (Pfeil-/Zielscheiben-Führung) und aktuelle Positionen aufnehmen (Export KML/CSV).

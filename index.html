@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#14181d">
-<title>S900+ Absteckung</title>
+<title>GNSS Absteckung</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="stylesheet" href="leaflet.css">
@@ -67,7 +67,7 @@ pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:
 <body>
 <header>
   <div class="row">
-    <button id="btnConn" class="pri">S900+ verbinden</button>
+    <button id="btnConn" class="pri">GNSS verbinden</button>
     <button id="btnGeo" style="flex:0 0 auto">Handy-GPS</button>
   </div>
   <div class="stat">
@@ -113,6 +113,7 @@ pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:
       <button id="btnNext">Nächster Punkt</button>
     </div>
     <div id="hdgInfo" class="hint" style="margin-top:6px"></div>
+    <div id="corrHint" class="hint" hidden style="margin-top:8px;padding:8px;border:1px solid var(--warn);border-radius:8px;color:var(--txt)"></div>
   </div>
   <div class="card">
     <div class="row">
@@ -179,9 +180,9 @@ pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:
         <select id="sVert"><option value="1">ja</option><option value="0">nein</option></select></div>
     </div>
     <div style="margin-top:8px"><label>Position aus</label>
-      <select id="sPos"><option value="gga">GGA – Antenne (Standard)</option><option value="ins">INS @GEINS – Stabspitze mit Neigungskorrektur</option></select></div>
+      <select id="sPos"><option value="auto">Automatisch (INS, wenn vorhanden)</option><option value="gga">GGA – Antenne</option><option value="ins">INS @GEINS – Stabspitze mit Neigungskorrektur</option></select></div>
     <div id="insInfo" class="hint" style="margin-top:6px">Keine INS-Daten (@GEINS) empfangen.</div>
-    <p class="hint">Stabhöhe nur eintragen, wenn sie <b>nicht</b> schon im S900+ eingestellt ist. KML-Punkte ohne Koordinaten, aber mit SimpleData x/y, werden als UTM in der gewählten Zone gelesen.</p>
+    <p class="hint">Stabhöhe nur eintragen, wenn sie <b>nicht</b> schon im Empfänger eingestellt ist. KML-Punkte ohne Koordinaten, aber mit SimpleData x/y, werden als UTM in der gewählten Zone gelesen.</p>
   </div>
   <div class="card">
     <div class="row"><button id="btnLog">NMEA-Protokoll an/aus</button><button id="btnClrLog" style="flex:0 0 auto">leeren</button></div>
@@ -191,9 +192,9 @@ pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:
   <div class="card hint">
     <b>Voraussetzungen</b><br>
     • Android, Chrome ab Version 137, Seite über HTTPS geöffnet<br>
-    • S900+ einmal in den Android-Bluetooth-Einstellungen gekoppelt<br>
-    • S900+ gibt NMEA (GGA, möglichst RMC und GST) über Bluetooth aus – einstellbar im Webinterface (192.168.10.1)<br>
-    • RTK-Korrekturen (SAPOS) holt sich der S900+ selbst über seine SIM
+    • Empfänger einmal in den Android-Bluetooth-Einstellungen gekoppelt<br>
+    • Empfänger gibt NMEA (GGA, möglichst RMC und GST) über Bluetooth aus – im Webinterface einstellbar (Stonex 192.168.10.1, Trimble 192.168.142.1)<br>
+    • RTK-Korrekturen (SAPOS): Stonex S900+ über eigene SIM, Trimble SPS985 über den Hotspot des Handys
   </div>
 </section>
 </main>
@@ -419,7 +420,8 @@ const store={
   get(k,def){try{const v=localStorage.getItem('s900_'+k);return v?JSON.parse(v):def;}catch(e){return def;}},
   set(k,v){try{localStorage.setItem('s900_'+k,JSON.stringify(v));}catch(e){}}
 };
-const S=Object.assign({pos:'gga',map:'off',zone:33,decl:5.0,tol:0.05,pole:0,near:2,vert:1,hdgMode:'compass',sort:'file'},store.get('set',{}));
+const S=Object.assign({pos:'auto',map:'off',zone:33,decl:5.0,tol:0.05,pole:0,near:2,vert:1,hdgMode:'compass',sort:'file'},store.get('set',{}));
+if(!S.posV2){S.pos='auto';S.posV2=1;try{localStorage.setItem('s900_set',JSON.stringify(S));}catch(e){}}
 let targets=store.get('targets',[]);
 let shapes=store.get('shapes',[]);       // {name,lat,lon,h,done}
 let recorded=store.get('rec',[]);
@@ -476,7 +478,7 @@ async function openPort(p){
   port=p; wantConn=true; source='bt';
   try{store.set('hadPort',true);}catch(e){}
   $('btnConn').textContent='Trennen'; $('btnConn').classList.remove('pri');
-  toast('S900+ verbunden – warte auf NMEA …');
+  toast('Empfänger verbunden – warte auf NMEA …');
   keepAwake();
   readLoop(p);
 }
@@ -499,10 +501,10 @@ async function readLoop(p){
   await pipeDone;
   try{await p.close();}catch(e){}
   if(port===p){
-    port=null; source='none'; fix=null; gga=null; ins=null;
-    $('btnConn').textContent='S900+ verbinden'; $('btnConn').classList.add('pri');
+    port=null; source='none'; fix=null; gga=null; ins=null; rx={label:null,ins:false}; noCorrSince=null;
+    $('btnConn').textContent='GNSS verbinden'; $('btnConn').classList.add('pri');
     render();
-    if(wantConn){toast('Verbindung zum S900+ verloren – verbinde neu, sobald er erreichbar ist …',true); tryReconnect();}
+    if(wantConn){toast('Verbindung zum Empfänger verloren – verbinde neu, sobald er erreichbar ist …',true); tryReconnect();}
   }
 }
 async function disconnect(user){
@@ -524,7 +526,7 @@ if('serial' in navigator){
 /* ---------- Handy-GPS (Test/Notbehelf) ---------- */
 $('btnGeo').onclick=()=>{
   if(geoWatch!=null){stopGeo();source='none';fix=null;render();return;}
-  if(port){toast('Erst S900+ trennen.');return;}
+  if(port){toast('Erst den Empfänger trennen.');return;}
   if(!navigator.geolocation){toast('Kein GPS verfügbar.',true);return;}
   source='geo'; $('btnGeo').textContent='GPS aus';
   geoWatch=navigator.geolocation.watchPosition(pos=>{
@@ -542,6 +544,8 @@ function stopGeo(){if(geoWatch!=null){navigator.geolocation.clearWatch(geoWatch)
 let gst=null;
 function onLine(l){
   if(logOn){logLines.push(l); if(logLines.length>300) logLines.splice(0,logLines.length-300);}
+  if(!rx.ins&&l.includes('@GEINS')){rx.ins=true;rx.label='Stonex · IMU';}
+  else if(!rx.label&&(/GGA,.*,EHT/.test(l)||l.includes('$PTNL'))) rx.label='Trimble';
   const m=NMEA.parse(l); if(!m) return;
   sentences++;
   if(m.typ==='GGA'){
@@ -555,13 +559,14 @@ function onLine(l){
   }else if(m.typ==='GST'){gst={...m,t:Date.now()};}
   else if(m.typ==='INS'){ins={...m,t:Date.now()}; insHist.push(ins); if(insHist.length>40) insHist.shift(); if(S.pos==='ins') compose(); else renderTilt();}
 }
-let gga=null, ins=null, insHist=[], insDiff=null;
+let gga=null, ins=null, insHist=[], insDiff=null, rx={label:null,ins:false}, noCorrSince=null;
 function insFresh(){return ins&&Date.now()-ins.t<1500;}
 function compose(){ // Position aus GGA oder INS zusammensetzen
   if(!gga){fix=null;render();return;}
-  if(S.pos==='ins'&&insFresh()&&isFinite(gga.lat)){
+  const wantIns=S.pos==='ins'||(S.pos==='auto'&&rx.ins);
+  if(wantIns&&insFresh()&&isFinite(gga.lat)){
     fix={...gga,lat:ins.lat,lon:ins.lon,alt:isFinite(ins.alt)?ins.alt:gga.alt,ins:true,t:Date.now()};
-  }else if(S.pos==='ins'&&isFinite(gga.lat)){
+  }else if(wantIns&&isFinite(gga.lat)){
     // INS fehlt: Antennenposition, Höhe um die zuletzt bekannte Stabhöhe reduziert – nur bei senkrechtem Stab genau
     fix={...gga,alt:isFinite(gga.alt)&&ins&&isFinite(ins.pole)?gga.alt-ins.pole:gga.alt,noIns:true};
   }else fix={...gga};
@@ -579,18 +584,28 @@ function insDiag(){ // INS-Epoche zur gleichen Zeit wie GGA suchen und vergleich
 function renderTilt(){
   const c=$('cTilt');
   if(!insFresh()){c.hidden=true;}
-  else{c.hidden=false; c.textContent='∠ '+fmt(ins.tilt,1)+'°'; c.className='chip'+(S.pos==='ins'?' ok':'');}
+  else{c.hidden=false; c.textContent='∠ '+fmt(ins.tilt,1)+'°'; c.className='chip'+(fix&&fix.ins?' ok':'');}
   const el=$('insInfo');
   if(!ins){el.textContent='Keine INS-Daten (@GEINS) empfangen.';return;}
-  let t=`INS: Neigung ${fmt(ins.tilt,1)}° (Winkel ${fmt(ins.roll,1)}° / ${fmt(ins.pitch,1)}°), Richtung ${fmt(ins.hdg,1)}°, Status ${ins.status}, Stabhöhe im S900+ ${fmt(ins.pole,3)} m.`;
+  let t=`INS: Neigung ${fmt(ins.tilt,1)}° (Winkel ${fmt(ins.roll,1)}° / ${fmt(ins.pitch,1)}°), Richtung ${fmt(ins.hdg,1)}°, Status ${ins.status}, Stabhöhe im Empfänger ${fmt(ins.pole,3)} m.`;
   if(insDiff) t+=` Abstand INS↔GGA: ${fmt(insDiff.d,3)} m horizontal, ${fmt(insDiff.dh,3)} m Höhe. Erwartet, wenn INS = Stabspitze: ca. ${fmt(insDiff.exp,2)} m horizontal.`;
   el.textContent=t;
 }
 setInterval(()=>{ // Datenausfall erkennen + Log
   if(source!=='none'&&Date.now()-lastGGA>3000&&fix){fix=null;gga=null;render();}
   if(logOn){const lg=$('log'); lg.textContent=logLines.slice(-80).join('\n'); lg.scrollTop=lg.scrollHeight;}
-  $('logInfo').textContent=`Empfangen: ${bytes} Byte, ${sentences} gültige NMEA-Sätze`+(source==='bt'&&bytes>0&&sentences===0?' – Daten kommen, aber kein NMEA: Ausgabe im S900+ prüfen.':'');
+  $('logInfo').textContent=`Empfangen: ${bytes} Byte, ${sentences} gültige NMEA-Sätze`+(source==='bt'&&bytes>0&&sentences===0?' – Daten kommen, aber kein NMEA: NMEA-Ausgabe im Empfänger prüfen.':'');
   if(source==='bt'&&bytes===0&&port) $('cFix').textContent='warte auf Daten';
+  // Keine Korrekturen? -> Hinweis nach 45 s
+  const noCorr=source==='bt'&&gga&&isFinite(gga.lat)&&!(isFinite(gga.age)&&gga.age<30)&&gga.q!==4&&gga.q!==5;
+  if(noCorr){ if(!noCorrSince) noCorrSince=Date.now(); } else noCorrSince=null;
+  const ch=$('corrHint');
+  if(noCorrSince&&Date.now()-noCorrSince>45000){
+    ch.hidden=false;
+    ch.textContent=rx.label==='Trimble'?'Keine RTK-Korrekturen. Trimble: mobilen Hotspot am Handy einschalten (2,4 GHz, WPA2) – der Empfänger holt SAPOS darüber. Hotspot-Schnellzugriff: Statusleiste herunterziehen.'
+      :rx.ins?'Keine RTK-Korrekturen. Stonex: Mobilfunk/SIM und SAPOS-Zugang im Empfänger prüfen (Webinterface 192.168.10.1).'
+      :'Keine RTK-Korrekturen. Trimble: Hotspot am Handy einschalten. Stonex: SIM/SAPOS im Empfänger prüfen.';
+  }else ch.hidden=true;
 },1000);
 $('btnLog').onclick=()=>{logOn=!logOn;$('log').hidden=!logOn;};
 $('btnClrLog').onclick=()=>{logLines=[];$('log').textContent='';};
@@ -637,7 +652,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 /* ---------- Anzeige ---------- */
 function render(){renderTilt();renderStatus();renderNav();renderTargetsLite();updateMap();}
 function renderStatus(){
-  $('cSrc').textContent=source==='bt'?'S900+':source==='geo'?'Handy-GPS':'nicht verbunden';
+  $('cSrc').textContent=source==='bt'?(rx.label||'GNSS'):source==='geo'?'Handy-GPS':'nicht verbunden';
   $('cSrc').className='chip'+(source==='bt'?' ok':source==='geo'?' warn':'');
   const cf=$('cFix');
   if(!fix){cf.textContent=source==='none'?'kein Fix':'keine Daten';cf.className='chip bad';}
@@ -661,7 +676,7 @@ function renderNav(){
   $('map').style.transform=`rotate(${-hh}deg)`;
   if(!t){$('tname').textContent='Kein Ziel gewählt';$('dist').textContent='–';$('comp').textContent='KML laden und Punkt antippen';$('dh').textContent='';g.innerHTML=rose(hh);$('dist').classList.remove('inz');return;}
   $('tname').textContent=t.name+(t.done?' ✓':'');
-  if(!hasPos()){$('dist').textContent='–';$('comp').textContent=source==='none'?'S900+ verbinden':'warte auf Position …';$('dh').textContent='';g.innerHTML=rose(hh);return;}
+  if(!hasPos()){$('dist').textContent='–';$('comp').textContent=source==='none'?'GNSS-Empfänger verbinden':'warte auf Position …';$('dh').textContent='';g.innerHTML=rose(hh);return;}
   const d=GEO.delta(fix,t);
   const h=hd.h==null?0:hd.h;
   const rel=((d.brg-h)%360+360)%360;
@@ -932,7 +947,7 @@ if(sel!=null&&!targets[sel]) sel=null;
 renderTargets(); renderRec(); setBasemap(); render();
 if(S.hdgMode==='compass') startCompass();
 if('serviceWorker' in navigator&&location.protocol==='https:') navigator.serviceWorker.register('sw.js').catch(()=>{});
-if(!('serial' in navigator)) $('hdgInfo').textContent='Hinweis: Web Serial nicht verfügbar – S900+ kann hier nicht verbunden werden.';
+if(!('serial' in navigator)) $('hdgInfo').textContent='Hinweis: Web Serial nicht verfügbar – der Empfänger kann hier nicht verbunden werden.';
 </script>
 </body>
 </html>
