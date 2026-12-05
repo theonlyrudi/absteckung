@@ -469,6 +469,7 @@ $('btnConn').onclick=async()=>{
   }catch(e){
     if(e.name==='NotFoundError') toast('Kein Gerät gewählt.');
     else if(e.name==='SecurityError') toast('Bluetooth-Zugriff hier blockiert (eingebettete Seite oder IT-Richtlinie). Seite direkt im Chrome-Tab öffnen.',true);
+    else if(/open/i.test(e.message)) toast('Empfänger antwortet nicht. Ist er eingeschaltet und nicht mit einem anderen Gerät verbunden? Hilft das nicht: in den Android-Bluetooth-Einstellungen entkoppeln und neu koppeln.',true);
     else toast('Verbindung fehlgeschlagen: '+e.message,true);
   }
 };
