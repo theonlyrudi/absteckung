@@ -58,6 +58,10 @@ svg#gfx{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-e
 .hint{font-size:12px;color:var(--mut)}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 label{font-size:13px;color:var(--mut);display:block;margin-bottom:3px}
+#dlg{position:fixed;inset:0;z-index:8;background:rgba(0,0,0,.6);display:none;align-items:flex-end;justify-content:center}
+#dlg.on{display:flex}
+#dlg .box{background:var(--panel);border:1px solid var(--line);border-radius:14px 14px 0 0;width:100%;max-width:560px;max-height:88vh;overflow:auto;padding:12px 12px 20px}
+#dlg h3{margin:12px 0 6px;font-size:15px}
 #msg{position:fixed;left:10px;right:10px;bottom:14px;z-index:9;background:#0b2a45;border:1px solid var(--acc);padding:10px 12px;border-radius:10px;display:none}
 #msg.err{background:#3d1311;border-color:var(--bad)}
 pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:6px;border-radius:8px;white-space:pre-wrap;word-break:break-all}
@@ -198,6 +202,18 @@ pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:
   </div>
 </section>
 </main>
+<div id="dlg"><div class="box">
+  <div class="row"><b style="flex:1;font-size:17px">Empfänger verbinden</b><button id="dlgClose" style="flex:0 0 auto">✕</button></div>
+  <div id="dlgLast"></div>
+  <h3>WLAN (z. B. Trimble im Hotspot)</h3>
+  <div class="row"><button id="dlgScan" class="pri">Im Netz suchen (Port <span id="dlgPortTxt">5018</span>)</button></div>
+  <div id="dlgScanRes" class="list" style="max-height:none"></div>
+  <div class="row" style="margin-top:6px"><input id="dlgHost" placeholder="IP-Adresse, z. B. 10.171.30.52" inputmode="decimal"><input id="dlgPort" type="number" value="5018" style="flex:0 0 90px"></div>
+  <div class="row" style="margin-top:6px"><button id="dlgTcp">Mit dieser IP verbinden</button></div>
+  <h3>Bluetooth (gekoppelte Geräte)</h3>
+  <div id="dlgBt" class="list" style="max-height:none"></div>
+  <p class="hint">Neue Bluetooth-Geräte zuerst in den Android-Einstellungen koppeln.</p>
+</div></div>
 <div id="msg"></div>
 
 <!-- ============ KERN (reine Funktionen) ============ -->
@@ -459,6 +475,7 @@ function initSettings(){
 
 /* ---------- Bluetooth / Web Serial ---------- */
 $('btnConn').onclick=async()=>{
+  if(NATIVE){ if(nat.on||nat.busy){NATIVE.disconnect();return;} openDlg(); return; }
   if(port){await disconnect(true);return;}
   if(!('serial' in navigator)){
     toast(location.protocol!=='https:'?'Web Serial braucht HTTPS. Bitte die Seite über https:// öffnen.':'Dieser Browser kann kein Bluetooth-Seriell (Web Serial). Chrome ab 137 auf Android nötig – oder von der IT gesperrt.',true);return;
@@ -524,10 +541,94 @@ if('serial' in navigator){
   navigator.serial.addEventListener('connect',()=>{if(wantConn&&!port) tryReconnect();});
 }
 
+/* ---------- Native Android-App: WLAN (TCP) und Bluetooth ---------- */
+const NATIVE=window.AndroidGnss||null;
+const nat={on:false,busy:false,name:'',kind:'',retryShown:false};
+function natConnect(t){
+  stopGeo();
+  S.lastConn=t; saveSet();
+  nat.kind=t.type; nat.name=t.name; nat.busy=true; wantConn=true; nat.retryShown=false;
+  closeDlg();
+  if(t.type==='tcp') NATIVE.connectTcp(t.host,+t.port||5018,t.name); else NATIVE.connectBt(t.addr,t.name);
+  render();
+}
+function natReset(){
+  nat.on=false; source='none'; fix=null; gga=null; ins=null; rx={label:null,ins:false}; noCorrSince=null;
+  $('btnConn').textContent='GNSS verbinden'; $('btnConn').classList.add('pri');
+}
+window.__native={
+  onLines(arr){ for(const l of arr){ bytes+=l.length+2; onLine(l); } },
+  onState(st,msg){
+    if(st==='connecting'){ nat.busy=true; $('btnConn').textContent='Abbrechen'; $('btnConn').classList.remove('pri'); }
+    else if(st==='connected'){ nat.on=true; nat.busy=false; source='bt'; nat.name=msg||nat.name; nat.retryShown=false;
+      $('btnConn').textContent='Trennen'; $('btnConn').classList.remove('pri'); toast('Verbunden: '+nat.name); keepAwake(); }
+    else if(st==='retry'){ if(nat.on){ natReset(); } nat.busy=true; $('btnConn').textContent='Abbrechen'; $('btnConn').classList.remove('pri');
+      if(!nat.retryShown){ toast('Keine Verbindung zu '+(msg||'Empfänger')+' – versuche es weiter …',true); nat.retryShown=true; } }
+    else if(st==='error'){ toast('Verbindung fehlgeschlagen: '+msg+(nat.kind==='tcp'?' – ist der Empfänger im selben WLAN/Hotspot?':' – Empfänger an und gekoppelt?'),true); }
+    else if(st==='host'){ if(S.lastConn){ S.lastConn.host=msg; saveSet(); } toast('Empfänger unter neuer Adresse gefunden: '+msg); }
+    else if(st==='closed'){ nat.busy=false; natReset(); }
+    render();
+  },
+  onScan(list){ scanRunning=false; renderScan(list); },
+  onPerm(){ if($('dlg').classList.contains('on')) renderBt(); }
+};
+let scanRunning=false;
+function openDlg(){
+  $('dlg').classList.add('on');
+  const L=S.lastConn;
+  $('dlgLast').innerHTML='';
+  if(L){
+    const b=document.createElement('button'); b.className='pri big'; b.style.marginTop='8px';
+    b.textContent='Zuletzt: '+L.name+(L.type==='tcp'?' (WLAN '+L.host+')':' (Bluetooth)');
+    b.onclick=()=>natConnect(L); $('dlgLast').appendChild(b);
+  }
+  if(L&&L.type==='tcp'){ $('dlgHost').value=L.host; $('dlgPort').value=L.port||5018; }
+  $('dlgPortTxt').textContent=$('dlgPort').value||5018;
+  renderBt();
+}
+function closeDlg(){ $('dlg').classList.remove('on'); }
+$('dlgClose').onclick=closeDlg;
+$('dlg').onclick=e=>{ if(e.target.id==='dlg') closeDlg(); };
+$('dlgPort').oninput=()=>$('dlgPortTxt').textContent=$('dlgPort').value||5018;
+$('dlgScan').onclick=()=>{
+  if(scanRunning) return; scanRunning=true;
+  $('dlgScanRes').innerHTML='<div class="mut" style="padding:6px">Suche im Netz … (bis zu 20 s)</div>';
+  NATIVE.scanTcp(+$('dlgPort').value||5018);
+};
+function renderScan(list){
+  const R=$('dlgScanRes'); R.innerHTML='';
+  if(!list.length){ R.innerHTML='<div class="mut" style="padding:6px">Nichts gefunden. Ist der Empfänger im Hotspot dieses Handys (bzw. im selben WLAN) und die TCP-Ausgabe aktiv?</div>'; return; }
+  const port=+$('dlgPort').value||5018;
+  for(const h of list){
+    const el=document.createElement('div'); el.className='item';
+    el.innerHTML='<span class="nm"></span><span class="d">verbinden ›</span>'; el.querySelector('.nm').textContent=h+':'+port;
+    el.onclick=()=>natConnect({type:'tcp',host:h,port,name:'Empfänger '+h});
+    R.appendChild(el);
+  }
+}
+$('dlgTcp').onclick=()=>{
+  const h=$('dlgHost').value.trim(); if(!/^\d+\.\d+\.\d+\.\d+$/.test(h)){toast('Bitte eine IP-Adresse eingeben.',true);return;}
+  natConnect({type:'tcp',host:h,port:+$('dlgPort').value||5018,name:'Empfänger '+h});
+};
+function renderBt(){
+  const R=$('dlgBt'); R.innerHTML='';
+  let list; try{ list=JSON.parse(NATIVE.listBonded()); }catch(e){ list=[]; }
+  if(list==='perm'){ R.innerHTML='<div class="mut" style="padding:6px">Bitte die Bluetooth-Berechtigung erlauben.</div>'; return; }
+  if(list==='off'){ R.innerHTML='<div class="mut" style="padding:6px">Bluetooth ist ausgeschaltet.</div>'; return; }
+  if(!list.length){ R.innerHTML='<div class="mut" style="padding:6px">Keine gekoppelten Geräte.</div>'; return; }
+  for(const d of list){
+    const el=document.createElement('div'); el.className='item';
+    el.innerHTML='<span class="nm"></span><span class="d"></span>';
+    el.querySelector('.nm').textContent=d.name; el.querySelector('.d').textContent=d.addr;
+    el.onclick=()=>natConnect({type:'bt',addr:d.addr,name:d.name});
+    R.appendChild(el);
+  }
+}
+
 /* ---------- Handy-GPS (Test/Notbehelf) ---------- */
 $('btnGeo').onclick=()=>{
   if(geoWatch!=null){stopGeo();source='none';fix=null;render();return;}
-  if(port){toast('Erst den Empfänger trennen.');return;}
+  if(port||nat.on||nat.busy){toast('Erst den Empfänger trennen.');return;}
   if(!navigator.geolocation){toast('Kein GPS verfügbar.',true);return;}
   source='geo'; $('btnGeo').textContent='GPS aus';
   geoWatch=navigator.geolocation.watchPosition(pos=>{
@@ -653,7 +754,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 /* ---------- Anzeige ---------- */
 function render(){renderTilt();renderStatus();renderNav();renderTargetsLite();updateMap();}
 function renderStatus(){
-  $('cSrc').textContent=source==='bt'?(rx.label||'GNSS'):source==='geo'?'Handy-GPS':'nicht verbunden';
+  $('cSrc').textContent=source==='bt'?((rx.label||nat.name||'GNSS')+(nat.kind==='tcp'?' · WLAN':nat.kind==='bt'&&nat.on?' · BT':'')):source==='geo'?'Handy-GPS':nat.busy?'verbinde …':'nicht verbunden';
   $('cSrc').className='chip'+(source==='bt'?' ok':source==='geo'?' warn':'');
   const cf=$('cFix');
   if(!fix){cf.textContent=source==='none'?'kein Fix':'keine Daten';cf.className='chip bad';}
@@ -817,7 +918,7 @@ $('fileKml').onchange=async e=>{
   if(sel==null&&targets.length) selectT(0); else renderTargets();
 };
 $('btnPt').onclick=()=>{const f=$('ptForm');f.hidden=!f.hidden;if(!f.hidden)$('ptCoord').focus();};
-$('btnPaste').onclick=async()=>{try{$('ptCoord').value=await navigator.clipboard.readText();}catch(e){toast('Zwischenablage nicht lesbar – bitte lange ins Feld tippen und „Einfügen“ wählen.',true);}};
+$('btnPaste').onclick=async()=>{if(NATIVE){$('ptCoord').value=NATIVE.getClipboard();return;}try{$('ptCoord').value=await navigator.clipboard.readText();}catch(e){toast('Zwischenablage nicht lesbar – bitte lange ins Feld tippen und „Einfügen“ wählen.',true);}};
 $('btnPtAdd').onclick=()=>{
   const c=COORD.parse($('ptCoord').value,S.zone);
   if(!c){toast('Koordinaten nicht erkannt. Beispiel: 52.52083, 13.40940',true);return;}
@@ -921,6 +1022,7 @@ $('btnClrR').onclick=()=>{if(!recorded.length||!confirm('Alle aufgenommenen Punk
 $('btnRecToT').onclick=()=>{if(!recorded.length)return;recorded.forEach(p=>targets.push({name:p.name,lat:p.lat,lon:p.lon,h:p.h,done:false}));store.set('targets',targets);renderTargets();toast(recorded.length+' Punkte als Ziele übernommen.');};
 function stamp(){const d=new Date(),z=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}`;}
 function download(name,text,type){
+  if(NATIVE){const r=NATIVE.saveFile(name,type,text); const ok=!r.startsWith('Fehler'); toast(ok?'Gespeichert unter '+r:r,!ok); return;}
   const b=new Blob([text],{type});
   const f=new File([b],name,{type});
   if(navigator.canShare&&navigator.canShare({files:[f]})){navigator.share({files:[f],title:name}).catch(()=>dl());}else dl();
@@ -947,8 +1049,8 @@ initSettings();
 if(sel!=null&&!targets[sel]) sel=null;
 renderTargets(); renderRec(); setBasemap(); render();
 if(S.hdgMode==='compass') startCompass();
-if('serviceWorker' in navigator&&location.protocol==='https:') navigator.serviceWorker.register('sw.js').catch(()=>{});
-if(!('serial' in navigator)) $('hdgInfo').textContent='Hinweis: Web Serial nicht verfügbar – der Empfänger kann hier nicht verbunden werden.';
+if(!NATIVE&&'serviceWorker' in navigator&&location.protocol==='https:') navigator.serviceWorker.register('sw.js').catch(()=>{});
+if(!NATIVE&&!('serial' in navigator)) $('hdgInfo').textContent='Hinweis: Web Serial nicht verfügbar – der Empfänger kann hier nicht verbunden werden.';
 </script>
 </body>
 </html>

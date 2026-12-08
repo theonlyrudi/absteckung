@@ -1,0 +1,66 @@
+name: Android-App bauen
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "index.html"
+      - "leaflet.*"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Signaturschlüssel bereitstellen
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/absteckung.p12"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/absteckung.p12" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Secret KEYSTORE_B64 fehlt – APK wird nur mit Debug-Schlüssel signiert (Updates erfordern dann Neuinstallation)."
+          fi
+
+      - name: APK bauen
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: gradle -p android assembleRelease --stacktrace
+
+      - name: APK umbenennen
+        run: cp android/app/build/outputs/apk/release/app-release.apk GNSS-Absteckung.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GNSS-Absteckung
+          path: GNSS-Absteckung.apk
+
+      - name: Als Release veröffentlichen
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: app-v${{ github.run_number }}
+          name: GNSS Absteckung ${{ github.run_number }}
+          files: GNSS-Absteckung.apk
+          make_latest: true
+          body: |
+            Android-App „GNSS Absteckung“, Build ${{ github.run_number }}.
+            Installation: GNSS-Absteckung.apk auf dem Handy herunterladen und öffnen.
