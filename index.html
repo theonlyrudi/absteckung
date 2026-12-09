@@ -122,6 +122,7 @@ pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:
     <div class="row" style="margin-top:8px">
       <button id="btnDone">Abgesteckt ✓</button>
       <button id="btnNext">Nächster Punkt</button>
+      <button id="btnAhead" hidden>In Blickrichtung</button>
     </div>
     <div id="hdgInfo" class="hint" style="margin-top:6px"></div>
     <div id="corrHint" class="hint" hidden style="margin-top:8px;padding:8px;border:1px solid var(--warn);border-radius:8px;color:var(--txt)"></div>
@@ -146,6 +147,8 @@ pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:
     </div>
     <div id="tCount" class="mut" style="margin-top:6px">Keine Punkte geladen.</div>
     <div id="tList" class="list"></div>
+    <div id="sHead" class="mut" hidden style="margin-top:10px;font-weight:600">Flächen und Linien – antippen zum Hinführen</div>
+    <div id="sList" class="list"></div>
   </div>
 </section>
 
@@ -819,13 +822,53 @@ function shapeRel(){
   if(!shapes.length||!hasPos()) return null;
   if(shapeSel>=0&&shapes[shapeSel]){const r=SHAPE.rel(fix,shapes[shapeSel]); return r&&{...r,i:shapeSel};}
   let best=null;
-  shapes.forEach((sh,i)=>{const r=SHAPE.rel(fix,sh); if(!r) return; const k=r.type==='poly'&&r.inside?-1:r.d; // Fläche, in der man steht, zuerst
+  shapes.forEach((sh,i)=>{if(sh.done&&shapes.some(x=>!x.done)) return; const r=SHAPE.rel(fix,sh); if(!r) return; const k=r.type==='poly'&&r.inside?-1:r.d; // Fläche, in der man steht, zuerst
     if(!best||k<best.k||(k===best.k&&r.d<best.d)) best={...r,i,k};});
   return best;
 }
 function curTarget(){
   if(shapeGuide){const r=shapeRel(); if(r) return {name:(r.type==='poly'?'Grenze ':'Linie ')+'„'+shapeName(r.i)+'“',lat:r.foot.lat,lon:r.foot.lon,h:null,virtual:true};}
   return selTarget();
+}
+function curShapeIdx(){const r=shapeRel(); return r?r.i:(shapeSel>=0?shapeSel:-1);}
+function selectShape(i){
+  shapeSel=i; shapeGuide=true; sel=null; buzzed=false; store.set('sel',sel); store.set('shapeSel',shapeSel);
+  shpActive=-2; renderTargets(); renderNav(); scrollTo({top:0,behavior:'smooth'});
+}
+function shapeCands(excl){
+  if(!hasPos()) return [];
+  return shapes.map((sh,i)=>i).filter(i=>!shapes[i].done&&i!==excl).map(i=>{const r=SHAPE.rel(fix,shapes[i]);return r&&{...r,i};}).filter(Boolean);
+}
+function nextShape(){
+  const cur=curShapeIdx(), c=shapeCands(cur);
+  if(!c.length){toast(shapes.some(x=>!x.done)?'Keine weitere offene Fläche/Linie.':'Alle Flächen/Linien gefunden.');return;}
+  c.sort((a,b)=>a.d-b.d); selectShape(c[0].i);
+}
+function aheadShape(){
+  const cur=curShapeIdx(), c=shapeCands(cur);
+  if(!c.length){toast('Keine weitere offene Fläche/Linie.');return;}
+  let h=heading().h; if(h==null&&course!=null) h=course;
+  if(h==null){toast('Keine Blickrichtung (Kompass/Laufrichtung) – nehme die nächste.');c.sort((a,b)=>a.d-b.d);selectShape(c[0].i);return;}
+  const diff=r=>{const b=GEO.delta(fix,r.foot).brg; return Math.abs(((b-h)%360+540)%360-180);};
+  for(const lim of [45,90]){
+    const f=c.filter(r=>r.d<0.5||diff(r)<=lim);
+    if(f.length){f.sort((a,b)=>a.d-b.d); selectShape(f[0].i); return;}
+  }
+  toast('In Blickrichtung liegt nichts – nehme die nächste.'); c.sort((a,b)=>a.d-b.d); selectShape(c[0].i);
+}
+function renderShapeList(){
+  const L=$('sList'); L.innerHTML=''; $('sHead').hidden=!shapes.length;
+  const cur=shapeGuide?curShapeIdx():-1;
+  let idx=shapes.map((x,i)=>i);
+  if(S.sort==='dist'&&hasPos()){const dd=idx.map(i=>{const r=SHAPE.rel(fix,shapes[i]);return r?(r.type==='poly'&&r.inside?-1:r.d):1e12;}); idx.sort((a,b)=>dd[a]-dd[b]);}
+  for(const i of idx){
+    const sh=shapes[i], el=document.createElement('div');
+    el.className='item'+(i===cur?' sel':'')+(sh.done?' done':'');
+    el.innerHTML=`<span class="nm"></span><span class="d" data-s="${i}"></span>`;
+    el.querySelector('.nm').textContent=(sh.type==='poly'?'▱ ':'╱ ')+shapeName(i);
+    el.onclick=()=>selectShape(i);
+    L.appendChild(el);
+  }
 }
 function renderShapeSel(){
   const el=$('shapeSel'); el.innerHTML='';
@@ -836,10 +879,13 @@ function renderShapeSel(){
 }
 function renderShape(){
   const box=$('shp');
-  if(!shapes.length){$('shpBox').hidden=true;return;}
+  if(!shapes.length){$('shpBox').hidden=true;$('btnAhead').hidden=true;$('btnDone').textContent='Abgesteckt ✓';$('btnNext').textContent='Nächster Punkt';return;}
   $('shpBox').hidden=false;
   const r=shapeRel();
   $('btnGuide').textContent=shapeGuide?'Führen beenden':(r&&r.type==='line'?'Zur Linie führen':'Zur Grenze führen');
+  $('btnDone').textContent=shapeGuide?'Gefunden ✓':'Abgesteckt ✓';
+  $('btnNext').textContent=shapeGuide?'Nächste':'Nächster Punkt';
+  $('btnAhead').hidden=!shapeGuide;
   $('btnGuide').classList.toggle('pri',shapeGuide);
   if(!r){box.textContent=hasPos()?'Keine Fläche/Linie auswertbar.':'Fläche/Linie geladen – warte auf Position …';box.style.background='';box.style.borderColor='';return;}
   if(r.i!==shpActive){shpActive=r.i;drawFeatures();}
@@ -951,7 +997,7 @@ function drawFeatures(){
   if(!map) return;
   mL.shapes.clearLayers(); mL.targets.clearLayers(); mL.rec.clearLayers();
   for(const s of shapes){
-    const act=shapes.indexOf(s)===shpActive, w=act?4:2, c=act?'#ff8c00':'#ffd400';
+    const act=shapes.indexOf(s)===shpActive, w=act?4:2, c=act?'#ff8c00':s.done?'#9aa4ae':'#ffd400';
     (s.type==='poly'?L.polygon(s.c,{color:c,weight:w,fillOpacity:.08,interactive:false}):L.polyline(s.c,{color:c,weight:w,interactive:false})).addTo(mL.shapes);
   }
   recorded.forEach(p=>L.circleMarker([p.lat,p.lon],{radius:3,color:'#c77dff',fillColor:'#c77dff',fillOpacity:1,weight:1,interactive:false}).addTo(mL.rec));
@@ -991,6 +1037,19 @@ function updateMap(){
   }else{ if(map.hasLayer(mL.me)) map.removeLayer(mL.me); if(map.hasLayer(mL.acc)) map.removeLayer(mL.acc); }
 }
 addEventListener('resize',()=>{if(map){map.invalidateSize();updateMap();}});
+// Antippen auf der Karte: nächstgelegene Fläche/Linie auswählen (Drehung der Karte berücksichtigt)
+$('stage').addEventListener('click',e=>{
+  if(!map||S.map==='off'||!shapes.length) return;
+  const st=$('stage').getBoundingClientRect(), cx=st.width/2, cy=st.height/2;
+  const x=e.clientX-st.left-cx, y=e.clientY-st.top-cy;
+  const hd=heading(), a=(hd.h==null?0:hd.h)*Math.PI/180;
+  const ux=x*Math.cos(a)-y*Math.sin(a), uy=x*Math.sin(a)+y*Math.cos(a);
+  const ll=map.containerPointToLatLng([ux+cx,uy+cy]), p={lat:ll.lat,lon:ll.lng};
+  let best=null; shapes.forEach((sh,i)=>{const r=SHAPE.rel(p,sh); if(!r)return; const k=r.type==='poly'&&r.inside?0:r.d; if(!best||k<best.k) best={i,k};});
+  const pt=map.latLngToContainerPoint(ll), ll2=map.containerPointToLatLng([pt.x+30,pt.y]);
+  const tolM=GEO.delta(p,{lat:ll2.lat,lon:ll2.lng}).d; // ca. 30 Pixel
+  if(best&&best.k<=tolM){selectShape(best.i); toast('„'+shapeName(best.i)+'“ ausgewählt.');}
+});
 
 /* ---------- Absteckziele ---------- */
 $('btnKml').onclick=()=>$('fileKml').click();
@@ -1009,7 +1068,8 @@ $('fileKml').onchange=async e=>{
   store.set('targets',targets); store.set('shapes',shapes);
   const ns=shapes.length-shapesBefore;
   toast(n+' Punkte'+(ns?', '+ns+' Flächen/Linien':'')+' geladen.');
-  if(sel==null&&targets.length) selectT(0); else renderTargets();
+  if(shapes.length&&!targets.length){shapeSel=-1;shapeGuide=true;renderTargets();renderNav();}
+  else if(sel==null&&targets.length) selectT(0); else renderTargets();
 };
 $('btnPt').onclick=()=>{const f=$('ptForm');f.hidden=!f.hidden;if(!f.hidden)$('ptCoord').focus();};
 $('btnPaste').onclick=async()=>{if(NATIVE){$('ptCoord').value=NATIVE.getClipboard();return;}try{$('ptCoord').value=await navigator.clipboard.readText();}catch(e){toast('Zwischenablage nicht lesbar – bitte lange ins Feld tippen und „Einfügen“ wählen.',true);}};
@@ -1022,7 +1082,7 @@ $('btnPtAdd').onclick=()=>{
   toast(name+' übernommen'+(c.src==='utm'?' (UTM Zone '+c.zone+')':'')+'.');
   selectT(targets.length-1);
 };
-$('btnClrT').onclick=()=>{if(!targets.length||!confirm('Alle Absteckziele entfernen?'))return;targets=[];shapes=[];sel=null;store.set('targets',targets);store.set('shapes',shapes);store.set('sel',sel);renderTargets();renderNav();};
+$('btnClrT').onclick=()=>{if(!targets.length||!confirm('Alle Absteckziele entfernen?'))return;targets=[];shapes=[];sel=null;shapeGuide=false;shapeSel=-1;store.set('targets',targets);store.set('shapes',shapes);store.set('sel',sel);renderTargets();renderNav();};
 function selectT(i){sel=i;buzzed=false;shapeGuide=false;store.set('sel',sel);renderTargets();renderNav();scrollTo({top:0,behavior:'smooth'});}
 function orderT(){
   const idx=targets.map((t,i)=>i);
@@ -1042,7 +1102,7 @@ function renderTargets(){
     L.appendChild(el);
   }
   renderTargetsLite();
-  renderShapeSel(); drawFeatures(); updateMap();
+  renderShapeSel(); renderShapeList(); drawFeatures(); updateMap();
 }
 let lastLite=0;
 function renderTargetsLite(){
@@ -1051,9 +1111,18 @@ function renderTargetsLite(){
     const t=targets[+s.dataset.i];
     s.textContent=hasPos()&&t?(d=>d>=10?fmt(d,1)+' m':fmt(d,2)+' m')(GEO.delta(fix,t).d):'';
   });
+  document.querySelectorAll('#sList .d').forEach(s=>{
+    const sh=shapes[+s.dataset.s]; if(!sh||!hasPos()){s.textContent='';return;}
+    const r=SHAPE.rel(fix,sh); s.textContent=!r?'':r.type==='poly'&&r.inside?'innen':(r.d>=10?fmt(r.d,1):fmt(r.d,2))+' m';
+  });
 }
-$('btnDone').onclick=()=>{const t=selTarget();if(!t)return;t.done=!t.done;store.set('targets',targets);renderTargets();renderNav();};
+$('btnDone').onclick=()=>{
+  if(shapeGuide){const i=curShapeIdx(); if(i<0)return; shapes[i].done=!shapes[i].done; store.set('shapes',shapes);
+    if(shapes[i].done){toast('„'+shapeName(i)+'“ gefunden.'); shapeSel=-1; store.set('shapeSel',-1); if(!shapes.some(x=>!x.done)) toast('Alle Flächen/Linien gefunden.');}
+    shpActive=-2; renderTargets(); renderNav(); return;}
+  const t=selTarget();if(!t)return;t.done=!t.done;store.set('targets',targets);renderTargets();renderNav();};
 $('btnNext').onclick=()=>{
+  if(shapeGuide){nextShape();return;}
   if(!targets.length) return;
   let cand=targets.map((t,i)=>i).filter(i=>!targets[i].done&&i!==sel);
   if(!cand.length){toast('Alle Punkte abgesteckt.');return;}
@@ -1061,6 +1130,8 @@ $('btnNext').onclick=()=>{
   else cand.sort((a,b)=>((a-(sel??-1))+targets.length)%targets.length-((b-(sel??-1))+targets.length)%targets.length);
   selectT(cand[0]);
 };
+
+$('btnAhead').onclick=()=>aheadShape();
 
 /* ---------- Aufnahme ---------- */
 $('btnRec').onclick=()=>{
