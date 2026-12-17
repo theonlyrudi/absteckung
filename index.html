@@ -12,6 +12,7 @@
 <style>
 :root{--bg:#14181d;--panel:#1d232a;--line:#2c343d;--txt:#e8edf2;--mut:#93a0ad;--acc:#3fa7ff;--ok:#2ecc71;--warn:#f5a623;--bad:#ff5a52;}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.35 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
 button,input,select{font:inherit;color:inherit}
 button{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer}
@@ -166,10 +167,17 @@ pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:
     </div>
     <div style="margin-top:10px"><button id="btnRec" class="pri big">Punkt speichern</button></div>
     <div id="recInfo" class="hint" style="margin-top:6px"></div>
+    <button id="btnRecPhoto" class="big" hidden style="margin-top:8px">📷 Foto zu …</button>
+    <input type="file" id="filePhoto" accept="image/*" capture="environment" hidden>
+    <div id="photoView" hidden style="position:fixed;inset:0;z-index:9;background:#000d;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:10px">
+      <img id="photoImg" style="max-width:100%;max-height:80vh;border-radius:8px">
+      <div class="row" style="margin-top:10px;width:100%;max-width:500px"><button id="photoDel">Foto löschen</button><button id="photoClose" class="pri">Schließen</button></div>
+    </div>
   </div>
   <div class="card">
     <div class="row">
       <button id="btnExpKml">Export KML</button>
+      <button id="btnExpKmz">KMZ mit Fotos</button>
       <button id="btnExpCsv">Export CSV</button>
     </div>
     <div class="row" style="margin-top:8px">
@@ -346,6 +354,34 @@ const SHAPE = (() => {
   return {rel};
 })();
 
+const ZIP = (() => {
+  // Einfaches ZIP (ohne Kompression) – für KMZ mit Fotos
+  const T=new Uint32Array(256); for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;T[n]=c>>>0;}
+  const crc=u=>{let c=0xFFFFFFFF;for(let i=0;i<u.length;i++)c=T[(c^u[i])&255]^(c>>>8);return (c^0xFFFFFFFF)>>>0;};
+  function build(files){ // [{name, data:Uint8Array}]
+    const enc=new TextEncoder(), parts=[], cen=[]; let off=0;
+    const d=new Date(), dt=((d.getFullYear()-1980)<<9)|((d.getMonth()+1)<<5)|d.getDate(), tm=(d.getHours()<<11)|(d.getMinutes()<<5)|(d.getSeconds()>>1);
+    for(const f of files){
+      const nm=enc.encode(f.name), c=crc(f.data), sz=f.data.length;
+      const h=new DataView(new ArrayBuffer(30));
+      h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint16(6,0x0800,true);h.setUint16(8,0,true);
+      h.setUint16(10,tm,true);h.setUint16(12,dt,true);h.setUint32(14,c,true);h.setUint32(18,sz,true);h.setUint32(22,sz,true);
+      h.setUint16(26,nm.length,true);h.setUint16(28,0,true);
+      parts.push(new Uint8Array(h.buffer),nm,f.data);
+      const ch=new DataView(new ArrayBuffer(46));
+      ch.setUint32(0,0x02014b50,true);ch.setUint16(4,20,true);ch.setUint16(6,20,true);ch.setUint16(8,0x0800,true);ch.setUint16(10,0,true);
+      ch.setUint16(12,tm,true);ch.setUint16(14,dt,true);ch.setUint32(16,c,true);ch.setUint32(20,sz,true);ch.setUint32(24,sz,true);
+      ch.setUint16(28,nm.length,true);ch.setUint32(42,off,true);
+      cen.push(new Uint8Array(ch.buffer),nm);
+      off+=30+nm.length+sz;
+    }
+    const cs=cen.reduce((a,b)=>a+b.length,0), e=new DataView(new ArrayBuffer(22));
+    e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,cs,true);e.setUint32(16,off,true);
+    return new Blob([...parts,...cen,new Uint8Array(e.buffer)],{type:'application/vnd.google-earth.kmz'});
+  }
+  return {build, crc};
+})();
+
 const COORD = (() => {
   // Liest „52.52083, 13.40940“, „52,52083 13,40940“, Grad/Min/Sek, Google-Links (@lat,lon / q=lat,lon) oder UTM „E N“
   function dms(s){
@@ -446,7 +482,7 @@ const KML = (() => {
   const esc=s=>String(s).replace(/[<>&"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));
   function build(points, title){
     const pm=points.map(p=>`  <Placemark>
-    <name>${esc(p.name)}</name>${p.code?`\n    <description>${esc(p.code)}</description>`:''}
+    <name>${esc(p.name)}</name>${p.photoFiles&&p.photoFiles.length?`\n    <description><![CDATA[${p.code?esc(p.code)+'<br>':''}${p.photoFiles.map(f=>`<img src="${f}" width="480"><br>`).join('')}]]></description>`:p.code?`\n    <description>${esc(p.code)}</description>`:''}
     <ExtendedData>
       <Data name="E"><value>${p.E.toFixed(3)}</value></Data>
       <Data name="N"><value>${p.N.toFixed(3)}</value></Data>
@@ -454,7 +490,7 @@ const KML = (() => {
       <Data name="Fix"><value>${esc(NMEA.Q[p.q]||p.q)}</value></Data>
       <Data name="Sats"><value>${p.sats}</value></Data>
       <Data name="Sigma_m"><value>${p.sig!=null?p.sig.toFixed(3):''}</value></Data>
-      <Data name="Zeit"><value>${p.time}</value></Data>
+      <Data name="Zeit"><value>${p.time}</value></Data>${p.photoFiles&&p.photoFiles.length?`\n      <Data name="Fotos"><value>${esc(p.photoFiles.join(', '))}</value></Data>`:''}
     </ExtendedData>
     <Point><coordinates>${p.lon.toFixed(9)},${p.lat.toFixed(9)},${p.h!=null?p.h.toFixed(3):0}</coordinates></Point>
   </Placemark>`).join('\n');
@@ -1160,6 +1196,44 @@ $('btnRec').onclick=()=>{
   };
   tick();
 };
+/* ---------- Fotos zu Messpunkten (IndexedDB) ---------- */
+const PH=(()=>{
+  let dbp=null;
+  const db=()=>dbp||(dbp=new Promise((res,rej)=>{const r=indexedDB.open('absteckung',1);r.onupgradeneeded=()=>r.result.createObjectStore('photos');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);}));
+  const tx=async(mode,fn)=>{const d=await db();return new Promise((res,rej)=>{const t=d.transaction('photos',mode);const st=t.objectStore('photos');const r=fn(st);t.oncomplete=()=>res(r&&r.result);t.onerror=()=>rej(t.error);});};
+  return {put:(k,b)=>tx('readwrite',st=>st.put(b,k)), get:k=>tx('readonly',st=>st.get(k)), del:k=>tx('readwrite',st=>st.delete(k))};
+})();
+try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist();}catch(e){}
+let photoFor=null, photoShow=null;
+recorded.forEach(p=>{if(!p.id)p.id=Date.now().toString(36)+Math.random().toString(36).slice(2,6); if(!p.photos)p.photos=[];});
+async function shrink(file){
+  const bmp=await createImageBitmap(file); const m=1600, k=Math.min(1,m/Math.max(bmp.width,bmp.height));
+  const c=document.createElement('canvas'); c.width=Math.round(bmp.width*k); c.height=Math.round(bmp.height*k);
+  c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+  return new Promise(r=>c.toBlob(r,'image/jpeg',0.82));
+}
+function takePhoto(p){photoFor=p.id; $('filePhoto').click();}
+$('filePhoto').onchange=async e=>{
+  const f=e.target.files[0]; e.target.value=''; if(!f||!photoFor) return;
+  const p=recorded.find(x=>x.id===photoFor); if(!p) return;
+  try{
+    const b=await shrink(f); const key=p.id+'_'+Date.now().toString(36);
+    await PH.put(key,b); p.photos.push(key); store.set('rec',recorded); renderRec();
+    toast('Foto zu '+p.name+' gespeichert ('+Math.round(b.size/1024)+' KB).');
+  }catch(err){toast('Foto konnte nicht gespeichert werden: '+err.message,true);}
+};
+$('btnRecPhoto').onclick=()=>{const p=recorded[recorded.length-1]; if(p) takePhoto(p);};
+async function showPhoto(p,key){
+  const b=await PH.get(key); if(!b){toast('Foto nicht gefunden.',true);return;}
+  photoShow={p,key}; const img=$('photoImg'); if(img.src) URL.revokeObjectURL(img.src); img.src=URL.createObjectURL(b); $('photoView').hidden=false;
+}
+$('photoClose').onclick=()=>{$('photoView').hidden=true;};
+$('photoDel').onclick=async()=>{
+  if(!photoShow||!confirm('Foto löschen?')) return;
+  const {p,key}=photoShow; await PH.del(key); p.photos=p.photos.filter(k=>k!==key); store.set('rec',recorded);
+  $('photoView').hidden=true; renderRec();
+};
+
 function savePoint(s){
   const lat=s.reduce((a,b)=>a+b.lat,0)/s.length, lon=s.reduce((a,b)=>a+b.lon,0)/s.length;
   const alts=s.filter(x=>x.alt!=null&&isFinite(x.alt));
@@ -1172,10 +1246,11 @@ function savePoint(s){
   const nr=parseInt($('rNext').value,10)||1;
   const p={name:$('rPrefix').value+nr, code:$('rCode').value.trim(), lat, lon, h:alt, E:u.E, N:u.N, zone,
     q:last.q, mixed:worstQ!=null, sats:last.sats, sig:spread??last.sig??null, n:s.length,
-    time:new Date().toLocaleString('de-DE'), src:source};
+    time:new Date().toLocaleString('de-DE'), src:source, id:Date.now().toString(36)+Math.random().toString(36).slice(2,6), photos:[]};
   recorded.push(p); store.set('rec',recorded); drawFeatures();
   $('rNext').value=nr+1; store.set('recset',{prefix:$('rPrefix').value,next:nr+1,avg:$('rAvg').value});
   try{navigator.vibrate&&navigator.vibrate(80);}catch(e){}
+  $('btnRecPhoto').hidden=false; $('btnRecPhoto').textContent='📷 Foto zu '+p.name;
   $('recInfo').textContent=`${p.name} gespeichert: E ${fmt(u.E,3)} N ${fmt(u.N,3)}`+(s.length>1?` · ${s.length} Epochen, Streuung ${fmt(spread,3)} m`:'')+(p.mixed?' · Achtung: Fix-Status wechselte während der Mittelung':'');
   renderRec();
 }
@@ -1185,18 +1260,21 @@ function renderRec(){
   recorded.slice().reverse().forEach((p,ri)=>{
     const i=recorded.length-1-ri, el=document.createElement('div'); el.className='item';
     const u=GEO.toUTM(p.lat,p.lon,S.zone);
-    el.innerHTML=`<div><div class="nm"></div><div class="mut">E ${fmt(u.E,3)} · N ${fmt(u.N,3)} · H ${fmt(p.h,3)}<br>${NMEA.Q[p.q]||p.q}${p.sig!=null?' · ± '+fmt(p.sig,3)+' m':''}${p.n>1?' · '+p.n+' Ep.':''}</div></div><button style="flex:0 0 auto">✕</button>`;
-    el.querySelector('.nm').textContent=p.name+(p.code?' – '+p.code:'');
-    el.querySelector('button').onclick=()=>{if(confirm(p.name+' löschen?')){recorded.splice(i,1);store.set('rec',recorded);renderRec();}};
+    el.innerHTML=`<div style="flex:1"><div class="nm"></div><div class="mut">E ${fmt(u.E,3)} · N ${fmt(u.N,3)} · H ${fmt(p.h,3)}<br>${NMEA.Q[p.q]||p.q}${p.sig!=null?' · ± '+fmt(p.sig,3)+' m':''}${p.n>1?' · '+p.n+' Ep.':''}</div><div class="th" style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px"></div></div><button class="ph" style="flex:0 0 auto">📷</button><button class="rm" style="flex:0 0 auto">✕</button>`;
+    el.querySelector('.nm').textContent=p.name+(p.code?' – '+p.code:'')+(p.photos&&p.photos.length?'  ('+p.photos.length+' Foto'+(p.photos.length>1?'s':'')+')':'');
+    el.querySelector('.ph').onclick=()=>takePhoto(p);
+    el.querySelector('.rm').onclick=async()=>{if(confirm(p.name+(p.photos&&p.photos.length?' und seine Fotos':'')+' löschen?')){for(const k of p.photos||[]) try{await PH.del(k);}catch(e){} recorded.splice(i,1);store.set('rec',recorded);renderRec();}};
+    const th=el.querySelector('.th');
+    (p.photos||[]).forEach(k=>{PH.get(k).then(b=>{if(!b)return;const im=document.createElement('img');im.src=URL.createObjectURL(b);im.style.cssText='width:56px;height:42px;object-fit:cover;border-radius:4px;cursor:pointer';im.onclick=()=>showPhoto(p,k);th.appendChild(im);}).catch(()=>{});});
     L.appendChild(el);
   });
 }
-$('btnClrR').onclick=()=>{if(!recorded.length||!confirm('Alle aufgenommenen Punkte löschen? Vorher exportieren!'))return;recorded=[];store.set('rec',recorded);renderRec();};
+$('btnClrR').onclick=async()=>{if(!recorded.length||!confirm('Alle aufgenommenen Punkte und Fotos löschen? Vorher exportieren!'))return;for(const p of recorded)for(const k of p.photos||[])try{await PH.del(k);}catch(e){} recorded=[];$('btnRecPhoto').hidden=true;store.set('rec',recorded);renderRec();};
 $('btnRecToT').onclick=()=>{if(!recorded.length)return;recorded.forEach(p=>targets.push({name:p.name,lat:p.lat,lon:p.lon,h:p.h,done:false}));store.set('targets',targets);renderTargets();toast(recorded.length+' Punkte als Ziele übernommen.');};
 function stamp(){const d=new Date(),z=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}`;}
 function download(name,text,type){
-  if(NATIVE){const r=NATIVE.saveFile(name,type,text); const ok=!r.startsWith('Fehler'); toast(ok?'Gespeichert unter '+r:r,!ok); return;}
-  const b=new Blob([text],{type});
+  if(NATIVE&&typeof text==='string'){const r=NATIVE.saveFile(name,type,text); const ok=!r.startsWith('Fehler'); toast(ok?'Gespeichert unter '+r:r,!ok); return;}
+  const b=text instanceof Blob?text:new Blob([text],{type});
   const f=new File([b],name,{type});
   if(navigator.canShare&&navigator.canShare({files:[f]})){navigator.share({files:[f],title:name}).catch(()=>dl());}else dl();
   function dl(){const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);}
@@ -1206,13 +1284,29 @@ $('btnExpKml').onclick=()=>{
   const pts=recorded.map(p=>{const u=GEO.toUTM(p.lat,p.lon,S.zone);return {...p,E:u.E,N:u.N,zone:S.zone};});
   download(`Aufnahme_${stamp()}.kml`,KML.build(pts,'Aufnahme '+stamp()),'application/vnd.google-earth.kml+xml');
 };
+$('btnExpKmz').onclick=async()=>{
+  if(!recorded.length){toast('Keine Punkte.');return;}
+  const files=[], pts=[];
+  for(const p of recorded){
+    const u=GEO.toUTM(p.lat,p.lon,S.zone), names=[];
+    let k=1;
+    for(const key of p.photos||[]){
+      const b=await PH.get(key).catch(()=>null); if(!b) continue;
+      const fn='files/'+p.name.replace(/[^A-Za-z0-9_-]/g,'_')+'_'+(k++)+'.jpg';
+      files.push({name:fn,data:new Uint8Array(await b.arrayBuffer())}); names.push(fn);
+    }
+    pts.push({...p,E:u.E,N:u.N,zone:S.zone,photoFiles:names});
+  }
+  files.unshift({name:'doc.kml',data:new TextEncoder().encode(KML.build(pts,'Aufnahme '+stamp()))});
+  download(`Aufnahme_${stamp()}.kmz`,ZIP.build(files),'application/vnd.google-earth.kmz');
+};
 $('btnExpCsv').onclick=()=>{
   if(!recorded.length){toast('Keine Punkte.');return;}
   const c=v=>v==null||!isFinite(v)?'':String(v).replace('.',',');
-  const rows=[`Name;Code;Ost (UTM${S.zone});Nord;Höhe;Breite;Länge;Fix;Satelliten;Sigma/Streuung (m);Epochen;Zeit`];
+  const rows=[`Name;Code;Ost (UTM${S.zone});Nord;Höhe;Breite;Länge;Fix;Satelliten;Sigma/Streuung (m);Epochen;Zeit;Fotos`];
   for(const p of recorded){
     const u=GEO.toUTM(p.lat,p.lon,S.zone);
-    rows.push([p.name,p.code||'',c(u.E.toFixed(3)),c(u.N.toFixed(3)),c(p.h!=null?p.h.toFixed(3):null),c(p.lat.toFixed(9)),c(p.lon.toFixed(9)),NMEA.Q[p.q]||p.q,isFinite(p.sats)?p.sats:'',c(p.sig!=null?p.sig.toFixed(3):null),p.n,p.time].map(v=>String(v).includes(';')?'"'+v+'"':v).join(';'));
+    rows.push([p.name,p.code||'',c(u.E.toFixed(3)),c(u.N.toFixed(3)),c(p.h!=null?p.h.toFixed(3):null),c(p.lat.toFixed(9)),c(p.lon.toFixed(9)),NMEA.Q[p.q]||p.q,isFinite(p.sats)?p.sats:'',c(p.sig!=null?p.sig.toFixed(3):null),p.n,p.time,(p.photos||[]).length].map(v=>String(v).includes(';')?'"'+v+'"':v).join(';'));
   }
   download(`Aufnahme_${stamp()}.csv`,'﻿'+rows.join('\r\n')+'\r\n','text/csv');
 };
