@@ -155,6 +155,7 @@ pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:
       <select id="viewMode" hidden><option value="pts">Punkte abstecken (inkl. Ecken)</option><option value="shp">Nur Linien und Flächen</option></select>
       <select id="sortT"><option value="file">Reihenfolge wie Datei</option><option value="dist">nach Entfernung</option></select>
     </div>
+    <div id="grpBox" hidden style="margin-top:8px"><div class="mut" style="font-weight:600">Gruppen (Dateien)</div><div id="grpList"></div></div>
     <div id="tCount" class="mut" style="margin-top:6px">Keine Punkte geladen.</div>
     <div id="tList" class="list"></div>
     <div id="sHead" class="mut" hidden style="margin-top:10px;font-weight:600">Flächen und Linien – antippen zum Hinführen</div>
@@ -204,7 +205,9 @@ pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:
     <button id="bigMe">◎ Ich</button>
     <button id="bigAll">⤢ Alles</button>
     <button id="bigFollow">Folgen: aus</button>
+    <button id="bigGrp">Gruppen</button>
   </div>
+  <div id="bigGrpBox" hidden style="padding:4px 8px;background:var(--panel);border-bottom:1px solid var(--line)"></div>
   <div id="bigmap"></div>
 </section>
 
@@ -536,7 +539,22 @@ const store={
 const S=Object.assign({bigLayer:'basemap',bigFollow:false,view:'pts',ltol:0.10,pos:'auto',map:'off',zone:33,decl:5.0,tol:0.05,pole:0,near:2,vert:1,hdgMode:'compass',sort:'file'},store.get('set',{}));
 if(!S.posV2){S.pos='auto';S.posV2=1;try{localStorage.setItem('s900_set',JSON.stringify(S));}catch(e){}}
 let targets=store.get('targets',[]);
-let shapes=store.get('shapes',[]);       // {name,lat,lon,h,done}
+let shapes=store.get('shapes',[]);
+// Gruppen = geladene KML-Dateien (eigene Farbe, ein-/ausblendbar)
+const GCOL=['#ffd400','#00e5ff','#ff4fd8','#7cff4f','#ff6b6b','#4f8dff','#ffffff','#ffa64f','#b388ff','#00c896'];
+let groups=store.get('groups',[]);
+if((targets.some(t=>!t.g)||shapes.some(x=>!x.g))){ // ältere Daten ohne Gruppe
+  if(!groups.find(g=>g.id==='g0')) groups.push({id:'g0',name:'Frühere Daten',color:GCOL[groups.length%GCOL.length],on:true});
+  targets.forEach(t=>{if(!t.g)t.g='g0';}); shapes.forEach(x=>{if(!x.g)x.g='g0';});
+}
+function grp(id){return groups.find(g=>g.id===id);}
+function gOn(o){const g=grp(o.g); return !g||g.on;}
+function gCol(o){const g=grp(o.g); return g?g.color:'#ffd400';}
+function newGroup(name){const id='g'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+  const used=groups.map(g=>g.color), color=GCOL.find(c=>!used.includes(c))||GCOL[groups.length%GCOL.length];
+  const g={id,name,color,on:true}; groups.push(g); return g;}
+function manualGroup(){let g=groups.find(x=>x.id==='gm'); if(!g){g={id:'gm',name:'Eigene Punkte',color:'#3fa7ff',on:true};groups.push(g);} return g;}
+function saveGroups(){store.set('groups',groups);}       // {name,lat,lon,h,done}
 let recorded=store.get('rec',[]);
 let sel=store.get('sel',null);
 let fix=null, lastGGA=0, course=null, speed=0;
@@ -869,15 +887,15 @@ function renderStatus(){
     $('coord').textContent=`Z${S.zone}  E ${fmt(u.E,3)} · N ${fmt(u.N,3)} · H ${fmt(fix.alt!=null&&isFinite(fix.alt)?fix.alt-S.pole:null,3)}`;
   }else $('coord').textContent='E – · N – · H –';
 }
-function selTarget(){return sel!=null?targets[sel]:null;}
+function selTarget(){const t=sel!=null?targets[sel]:null; return t&&gOn(t)?t:null;}
 /* ---------- Flächen/Linien: innen/außen/auf der Grenze ---------- */
 let shapeSel=store.get('shapeSel',-1), shapeGuide=false, shpActive=-1, shpOnLine=false;
 function shapeName(i){const sh=shapes[i]; return sh.name||((sh.type==='poly'?'Fläche ':'Linie ')+(i+1));}
 function shapeRel(){
   if(!shapes.length||!hasPos()) return null;
-  if(shapeSel>=0&&shapes[shapeSel]){const r=SHAPE.rel(fix,shapes[shapeSel]); return r&&{...r,i:shapeSel};}
+  if(shapeSel>=0&&shapes[shapeSel]&&gOn(shapes[shapeSel])){const r=SHAPE.rel(fix,shapes[shapeSel]); return r&&{...r,i:shapeSel};}
   let best=null;
-  shapes.forEach((sh,i)=>{if(sh.done&&shapes.some(x=>!x.done)) return; const r=SHAPE.rel(fix,sh); if(!r) return; const k=r.type==='poly'&&r.inside?-1:r.d; // Fläche, in der man steht, zuerst
+  shapes.forEach((sh,i)=>{if(!gOn(sh)) return; if(sh.done&&shapes.some(x=>!x.done&&gOn(x))) return; const r=SHAPE.rel(fix,sh); if(!r) return; const k=r.type==='poly'&&r.inside?-1:r.d; // Fläche, in der man steht, zuerst
     if(!best||k<best.k||(k===best.k&&r.d<best.d)) best={...r,i,k};});
   return best;
 }
@@ -892,7 +910,7 @@ function selectShape(i){
 }
 function shapeCands(excl){
   if(!hasPos()) return [];
-  return shapes.map((sh,i)=>i).filter(i=>!shapes[i].done&&i!==excl).map(i=>{const r=SHAPE.rel(fix,shapes[i]);return r&&{...r,i};}).filter(Boolean);
+  return shapes.map((sh,i)=>i).filter(i=>!shapes[i].done&&i!==excl&&gOn(shapes[i])).map(i=>{const r=SHAPE.rel(fix,shapes[i]);return r&&{...r,i};}).filter(Boolean);
 }
 function nextShape(){
   const cur=curShapeIdx(), c=shapeCands(cur);
@@ -914,7 +932,7 @@ function aheadShape(){
 function renderShapeList(){
   const L=$('sList'); L.innerHTML=''; $('sHead').hidden=!shapes.length;
   const cur=shapeGuide?curShapeIdx():-1;
-  let idx=shapes.map((x,i)=>i);
+  let idx=shapes.map((x,i)=>i).filter(i=>gOn(shapes[i]));
   if(S.sort==='dist'&&hasPos()){const dd=idx.map(i=>{const r=SHAPE.rel(fix,shapes[i]);return r?(r.type==='poly'&&r.inside?-1:r.d):1e12;}); idx.sort((a,b)=>dd[a]-dd[b]);}
   for(const i of idx){
     const sh=shapes[i], el=document.createElement('div');
@@ -928,7 +946,7 @@ function renderShapeList(){
 function renderShapeSel(){
   const el=$('shapeSel'); el.innerHTML='';
   const o=document.createElement('option'); o.value=-1; o.textContent='Fläche/Linie: automatisch (nächste)'; el.appendChild(o);
-  shapes.forEach((sh,i)=>{const x=document.createElement('option'); x.value=i; x.textContent=(sh.type==='poly'?'▱ ':'╱ ')+shapeName(i); el.appendChild(x);});
+  shapes.forEach((sh,i)=>{if(!gOn(sh))return; const x=document.createElement('option'); x.value=i; x.textContent=(sh.type==='poly'?'▱ ':'╱ ')+shapeName(i); el.appendChild(x);});
   if(shapeSel>=shapes.length) shapeSel=-1;
   el.value=shapeSel; $('shpBox').hidden=!shapes.length;
 }
@@ -1053,13 +1071,15 @@ function drawFeatures(){
   if(!map) return;
   mL.shapes.clearLayers(); mL.targets.clearLayers(); mL.rec.clearLayers();
   for(const s of shapes){
-    const act=shapes.indexOf(s)===shpActive, w=act?4:2, c=act?'#ff8c00':s.done?'#9aa4ae':'#ffd400';
+    if(!gOn(s)) continue;
+    const act=shapes.indexOf(s)===shpActive, w=act?4:2, c=act?'#ff8c00':s.done?'#9aa4ae':gCol(s);
     (s.type==='poly'?L.polygon(s.c,{color:c,weight:w,fillOpacity:.08,interactive:false}):L.polyline(s.c,{color:c,weight:w,interactive:false})).addTo(mL.shapes);
   }
   recorded.forEach(p=>L.circleMarker([p.lat,p.lon],{radius:3,color:'#c77dff',fillColor:'#c77dff',fillOpacity:1,weight:1,interactive:false}).addTo(mL.rec));
   if(ptsOn()) targets.forEach((t,i)=>{
+    if(!gOn(t)) return;
     const on=i===sel;
-    L.circleMarker([t.lat,t.lon],{radius:on?7:4,color:on?'#fff':'#000',weight:on?3:1,fillColor:on?'#ff8c00':t.done?'#2ecc71':'#3fa7ff',fillOpacity:1,interactive:false}).addTo(mL.targets);
+    L.circleMarker([t.lat,t.lon],{radius:on?7:4,color:on?'#fff':t.done?gCol(t):'#000',weight:on?3:(t.done?2:1),fillColor:on?'#ff8c00':t.done?'#9aa4ae':gCol(t),fillOpacity:1,interactive:false}).addTo(mL.targets);
   });
   mL.targets.eachLayer(l=>l.bringToFront&&l.bringToFront());
 }
@@ -1094,8 +1114,8 @@ function setBigLayer(){
 function bigVisible(){return bmap&&$('t-map').classList.contains('on');}
 function fitBig(withMe){
   if(!bmap) return;
-  const pts=[]; shapes.forEach(s=>s.c.forEach(c=>pts.push(c)));
-  if(ptsOn()) targets.forEach(t=>pts.push([t.lat,t.lon]));
+  const pts=[]; shapes.forEach(s=>{if(gOn(s))s.c.forEach(c=>pts.push(c));});
+  if(ptsOn()) targets.forEach(t=>{if(gOn(t))pts.push([t.lat,t.lon]);});
   recorded.forEach(p=>pts.push([p.lat,p.lon]));
   if(withMe&&hasPos()) pts.push([fix.lat,fix.lon]);
   if(pts.length) bmap.fitBounds(L.latLngBounds(pts),{padding:[30,30],maxZoom:19});
@@ -1106,7 +1126,8 @@ function drawBig(){
   bL.shapes.clearLayers(); bL.targets.clearLayers(); bL.rec.clearLayers();
   const curS=shapeGuide?curShapeIdx():-1;
   shapes.forEach((sh,i)=>{
-    const act=i===curS, c=act?'#ff8c00':sh.done?'#9aa4ae':'#ffd400', w=act?5:3;
+    if(!gOn(sh)) return;
+    const act=i===curS, c=act?'#ff8c00':sh.done?'#9aa4ae':gCol(sh), w=act?5:3;
     const lay=sh.type==='poly'?L.polygon(sh.c,{color:c,weight:w,fillOpacity:.1}):L.polyline(sh.c,{color:c,weight:w});
     const div=document.createElement('div'); div.innerHTML='<b></b><br>'; div.querySelector('b').textContent=(sh.type==='poly'?'Fläche ':'Linie ')+shapeName(i)+(sh.done?' ✓':'');
     const btn=document.createElement('button'); btn.textContent='Hierhin führen'; btn.onclick=()=>{bmap.closePopup();if(S.view!=='shp'&&targets.length){S.view='shp';saveSet();} selectShape(i); showTab('nav');};
@@ -1118,8 +1139,9 @@ function drawBig(){
     m.addTo(bL.rec);
   });
   if(ptsOn()) targets.forEach((t,i)=>{
+    if(!gOn(t)) return;
     const on=i===sel&&!shapeGuide;
-    const m=L.circleMarker([t.lat,t.lon],{radius:on?9:6,color:on?'#fff':'#000',weight:on?3:1,fillColor:on?'#ff8c00':t.done?'#2ecc71':'#3fa7ff',fillOpacity:1});
+    const m=L.circleMarker([t.lat,t.lon],{radius:on?9:6,color:on?'#fff':t.done?gCol(t):'#000',weight:on?3:(t.done?2:1),fillColor:on?'#ff8c00':t.done?'#9aa4ae':gCol(t),fillOpacity:1});
     const div=document.createElement('div'); div.innerHTML='<b></b>'; div.querySelector('b').textContent=t.name+(t.done?' ✓':'');
     if(hasPos()){const d=GEO.delta(fix,t).d; div.appendChild(document.createElement('br')); div.appendChild(document.createTextNode((d>=10?fmt(d,1):fmt(d,2))+' m entfernt'));}
     const br=document.createElement('br'), btn=document.createElement('button'); btn.textContent='Abstecken';
@@ -1153,7 +1175,7 @@ function updateMap(){
     mpp=d>S.near?d/(80*u):S.near/(88*u); // passt exakt zu Pfeilspitze bzw. Zielscheibe
   }else if(t){c=t; mpp=0.3;}
   else{
-    const pts=[]; shapes.forEach(s=>s.c.forEach(p=>pts.push({lat:p[0],lon:p[1]}))); targets.forEach(p=>pts.push(p));
+    const pts=[]; shapes.forEach(s=>{if(gOn(s))s.c.forEach(p=>pts.push({lat:p[0],lon:p[1]}));}); targets.forEach(p=>{if(gOn(p))pts.push(p);});
     if(pts.length){
       let a=90,b=-90,cc=180,dd=-180; pts.forEach(p=>{a=Math.min(a,p.lat);b=Math.max(b,p.lat);cc=Math.min(cc,p.lon);dd=Math.max(dd,p.lon);});
       c={lat:(a+b)/2,lon:(cc+dd)/2};
@@ -1180,7 +1202,7 @@ $('stage').addEventListener('click',e=>{
   const hd=heading(), a=(hd.h==null?0:hd.h)*Math.PI/180;
   const ux=x*Math.cos(a)-y*Math.sin(a), uy=x*Math.sin(a)+y*Math.cos(a);
   const ll=map.containerPointToLatLng([ux+cx,uy+cy]), p={lat:ll.lat,lon:ll.lng};
-  let best=null; shapes.forEach((sh,i)=>{const r=SHAPE.rel(p,sh); if(!r)return; const k=r.type==='poly'&&r.inside?0:r.d; if(!best||k<best.k) best={i,k};});
+  let best=null; shapes.forEach((sh,i)=>{if(!gOn(sh))return; const r=SHAPE.rel(p,sh); if(!r)return; const k=r.type==='poly'&&r.inside?0:r.d; if(!best||k<best.k) best={i,k};});
   const pt=map.latLngToContainerPoint(ll), ll2=map.containerPointToLatLng([pt.x+30,pt.y]);
   const tolM=GEO.delta(p,{lat:ll2.lat,lon:ll2.lng}).d; // ca. 30 Pixel
   if(best&&best.k<=tolM){selectShape(best.i); toast('„'+shapeName(best.i)+'“ ausgewählt.');}
@@ -1194,13 +1216,14 @@ $('fileKml').onchange=async e=>{
     try{
       const xml=await f.text();
       const pts=KML.parse(xml,{vertices:true,zone:S.zone});
-      shapes.push(...KML.shapes(xml));
-      pts.forEach(p=>targets.push({name:p.name,lat:p.lat,lon:p.lon,h:p.h,done:false,vtx:!!p.vtx}));
+      const gg=newGroup(f.name.replace(/\.km[lz]$/i,''));
+      shapes.push(...KML.shapes(xml).map(x=>({...x,g:gg.id})));
+      pts.forEach(p=>targets.push({name:p.name,lat:p.lat,lon:p.lon,h:p.h,done:false,vtx:!!p.vtx,g:gg.id}));
       n+=pts.length; nReal+=pts.filter(p=>!p.vtx).length;
     }catch(err){toast(f.name+': '+err.message,true);}
   }
   e.target.value='';
-  store.set('targets',targets); store.set('shapes',shapes);
+  store.set('targets',targets); store.set('shapes',shapes); saveGroups();
   const ns=shapes.length-shapesBefore;
   toast((nReal?nReal+' Punkte':'')+(nReal&&ns?', ':'')+(ns?ns+' Flächen/Linien':'')+(!nReal&&!ns?'Nichts':'')+' geladen.');
   // Nur Linien/Flächen in der Datei -> gleich im Linien/Flächen-Modus starten, sonst Punkte
@@ -1212,18 +1235,49 @@ $('btnPtAdd').onclick=()=>{
   const c=COORD.parse($('ptCoord').value,S.zone);
   if(!c){toast('Koordinaten nicht erkannt. Beispiel: 52.52083, 13.40940',true);return;}
   const name=$('ptName').value.trim()||('G'+(targets.length+1));
-  targets.push({name,lat:c.lat,lon:c.lon,h:null,done:false}); store.set('targets',targets);
+  const mg=manualGroup(); mg.on=true; saveGroups();
+  targets.push({name,lat:c.lat,lon:c.lon,h:null,done:false,g:mg.id}); store.set('targets',targets);
   $('ptCoord').value=''; $('ptName').value=''; $('ptForm').hidden=true;
   toast(name+' übernommen'+(c.src==='utm'?' (UTM Zone '+c.zone+')':'')+'.');
   selectT(targets.length-1);
 };
-$('btnClrT').onclick=()=>{if((!targets.length&&!shapes.length)||!confirm('Alle Punkte, Flächen und Linien entfernen?'))return;targets=[];shapes=[];sel=null;shapeGuide=false;shapeSel=-1;store.set('targets',targets);store.set('shapes',shapes);store.set('sel',sel);renderTargets();renderNav();};
+$('btnClrT').onclick=()=>{if((!targets.length&&!shapes.length)||!confirm('Alle Punkte, Flächen und Linien entfernen?'))return;targets=[];shapes=[];groups=[];saveGroups();sel=null;shapeGuide=false;shapeSel=-1;store.set('targets',targets);store.set('shapes',shapes);store.set('sel',sel);renderTargets();renderNav();};
 function selectT(i){sel=i;buzzed=false;shapeGuide=false;store.set('sel',sel);renderTargets();renderNav();scrollTo({top:0,behavior:'smooth'});}
 function orderT(){
-  const idx=targets.map((t,i)=>i);
+  const idx=targets.map((t,i)=>i).filter(i=>gOn(targets[i]));
   if(S.sort==='dist'&&hasPos()) idx.sort((a,b)=>GEO.delta(fix,targets[a]).d-GEO.delta(fix,targets[b]).d);
   return idx;
 }
+function renderGroups(){
+  const used=new Set([...targets.map(t=>t.g),...shapes.map(x=>x.g)]);
+  groups=groups.filter(g=>used.has(g.id)); saveGroups();
+  $('grpBox').hidden=!groups.length; $('bigGrp').hidden=!groups.length;
+  for(const box of [$('grpList'),$('bigGrpBox')]){
+    box.innerHTML='';
+    for(const g of groups){
+      const np=targets.filter(t=>t.g===g.id&&!t.vtx).length, ns=shapes.filter(x=>x.g===g.id).length;
+      const row=document.createElement('div'); row.className='item'; row.style.padding='6px 4px';
+      row.innerHTML=`<label style="display:flex;align-items:center;gap:8px;flex:1;margin:0;color:var(--txt);font-size:15px"><input type="checkbox" style="width:22px;height:22px;flex:0 0 auto"><span style="width:16px;height:16px;border-radius:4px;flex:0 0 auto;border:1px solid #000"></span><span class="gn" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span></label><span class="d"></span>`;
+      row.querySelector('input').checked=g.on;
+      row.querySelector('span[style*="border-radius"]').style.background=g.color;
+      row.querySelector('.gn').textContent=g.name;
+      row.querySelector('.d').textContent=(np?np+' P':'')+(np&&ns?' · ':'')+(ns?ns+' L/F':'');
+      row.querySelector('input').onchange=e=>{g.on=e.target.checked; saveGroups();
+        if(shapeSel>=0&&shapes[shapeSel]&&!gOn(shapes[shapeSel])){shapeSel=-1;store.set('shapeSel',-1);}
+        shpActive=-2; renderTargets(); renderNav(); if(bigVisible()) drawBig();};
+      if(box.id==='grpList'){
+        const del=document.createElement('button'); del.textContent='✕'; del.style.flex='0 0 auto'; del.style.marginLeft='6px';
+        del.onclick=()=>{if(!confirm('Gruppe „'+g.name+'“ mit allen Punkten, Linien und Flächen entfernen?'))return;
+          targets=targets.filter(t=>t.g!==g.id); shapes=shapes.filter(x=>x.g!==g.id); groups=groups.filter(x=>x!==g);
+          sel=null; shapeSel=-1; shapeGuide=false; store.set('targets',targets); store.set('shapes',shapes); store.set('sel',null); store.set('shapeSel',-1); saveGroups();
+          shpActive=-2; renderTargets(); renderNav();};
+        row.appendChild(del);
+      }
+      box.appendChild(row);
+    }
+  }
+}
+$('bigGrp').onclick=()=>{$('bigGrpBox').hidden=!$('bigGrpBox').hidden; setTimeout(()=>bmap&&bmap.invalidateSize(),50);};
 function ptsOn(){return !(shapes.length&&S.view==='shp');}
 function setView(v){
   S.view=v; saveSet();
@@ -1232,6 +1286,7 @@ function setView(v){
 }
 $('viewMode').onchange=e=>setView(e.target.value);
 function renderTargets(){
+  renderGroups();
   $('viewMode').hidden=!shapes.length; $('viewMode').value=ptsOn()?'pts':'shp';
   const L=$('tList'); L.innerHTML='';
   const done=targets.filter(t=>t.done).length;
@@ -1268,7 +1323,7 @@ $('btnDone').onclick=()=>{
 $('btnNext').onclick=()=>{
   if(shapeGuide){nextShape();return;}
   if(!targets.length) return;
-  let cand=targets.map((t,i)=>i).filter(i=>!targets[i].done&&i!==sel);
+  let cand=targets.map((t,i)=>i).filter(i=>!targets[i].done&&i!==sel&&gOn(targets[i]));
   if(!cand.length){toast('Alle Punkte abgesteckt.');return;}
   if(hasPos()) cand.sort((a,b)=>GEO.delta(fix,targets[a]).d-GEO.delta(fix,targets[b]).d);
   else cand.sort((a,b)=>((a-(sel??-1))+targets.length)%targets.length-((b-(sel??-1))+targets.length)%targets.length);
@@ -1370,7 +1425,7 @@ function renderRec(){
   });
 }
 $('btnClrR').onclick=async()=>{if(!recorded.length||!confirm('Alle aufgenommenen Punkte und Fotos löschen? Vorher exportieren!'))return;for(const p of recorded)for(const k of p.photos||[])try{await PH.del(k);}catch(e){} recorded=[];$('btnRecPhoto').hidden=true;store.set('rec',recorded);renderRec();};
-$('btnRecToT').onclick=()=>{if(!recorded.length)return;recorded.forEach(p=>targets.push({name:p.name,lat:p.lat,lon:p.lon,h:p.h,done:false}));store.set('targets',targets);renderTargets();toast(recorded.length+' Punkte als Ziele übernommen.');};
+$('btnRecToT').onclick=()=>{if(!recorded.length)return;const mg=manualGroup(); mg.on=true; saveGroups(); recorded.forEach(p=>targets.push({name:p.name,lat:p.lat,lon:p.lon,h:p.h,done:false,g:mg.id}));store.set('targets',targets);renderTargets();toast(recorded.length+' Punkte als Ziele übernommen.');};
 function stamp(){const d=new Date(),z=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}`;}
 function download(name,text,type){
   if(NATIVE&&typeof text==='string'){const r=NATIVE.saveFile(name,type,text); const ok=!r.startsWith('Fehler'); toast(ok?'Gespeichert unter '+r:r,!ok); return;}
