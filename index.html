@@ -441,12 +441,25 @@ const KML = (() => {
   function coords(s){
     return s.trim().split(/\s+/).map(t=>t.split(',').map(Number)).filter(c=>c.length>=2&&isFinite(c[0])&&isFinite(c[1]));
   }
+  // Ordnerpfad eines Placemarks (Folder bzw. verschachtelte Document-Elemente)
+  function fpath(pm){
+    const a=[]; let n=pm.parentNode;
+    while(n&&n.nodeType===1){
+      const ln=n.localName;
+      if(ln==='Folder'||(ln==='Document'&&n.parentNode&&n.parentNode.nodeType===1&&n.parentNode.localName!=='kml')){
+        let nm=null; for(const c of n.childNodes) if(c.nodeType===1&&c.localName==='name'){nm=c.textContent.trim();break;}
+        a.unshift(nm||'Ordner');
+      }
+      n=n.parentNode;
+    }
+    return a;
+  }
   function parse(xml, opts){
     const doc=new DOMParser().parseFromString(xml,'application/xml');
     if(doc.getElementsByTagName('parsererror').length) throw new Error('KML nicht lesbar');
     const out=[], pms=doc.getElementsByTagName('Placemark');
     for(let i=0;i<pms.length;i++){
-      const pm=pms[i];
+      const pm=pms[i], fp=fpath(pm), o0=out.length;
       const name=txt(pm,'name')||('Punkt '+(out.length+1));
       const desc=txt(pm,'description');
       const pts=pm.getElementsByTagName('Point');
@@ -478,6 +491,7 @@ const KML = (() => {
           out.push({name:nm, lat:g.lat, lon:g.lon, h:parseFloat(sd.z||sd.h||''), desc});
         }
       }
+      for(let k=o0;k<out.length;k++) out[k].fp=fp;
     }
     return out.map(p=>({...p, h:isFinite(p.h)&&p.h!==0?p.h:null}));
   }
@@ -485,17 +499,17 @@ const KML = (() => {
     const doc=new DOMParser().parseFromString(xml,'application/xml');
     const out=[], pms=doc.getElementsByTagName('Placemark');
     for(let i=0;i<pms.length;i++){
-      const pm=pms[i], name=txt(pm,'name');
+      const pm=pms[i], name=txt(pm,'name'), fp=fpath(pm);
       const polys=pm.getElementsByTagName('Polygon');
       for(let k=0;k<polys.length;k++){
         const ob=polys[k].getElementsByTagName('outerBoundaryIs')[0]||polys[k];
         const c=coords(txt(ob,'coordinates')).map(p=>[p[1],p[0]]);
-        if(c.length>2) out.push({name,type:'poly',c});
+        if(c.length>2) out.push({name,type:'poly',c,fp});
       }
       const ls=pm.getElementsByTagName('LineString');
       for(let k=0;k<ls.length;k++){
         const c=coords(txt(ls[k],'coordinates')).map(p=>[p[1],p[0]]);
-        if(c.length>1) out.push({name,type:'line',c});
+        if(c.length>1) out.push({name,type:'line',c,fp});
       }
     }
     return out;
@@ -541,18 +555,21 @@ if(!S.posV2){S.pos='auto';S.posV2=1;try{localStorage.setItem('s900_set',JSON.str
 let targets=store.get('targets',[]);
 let shapes=store.get('shapes',[]);
 // Gruppen = geladene KML-Dateien (eigene Farbe, ein-/ausblendbar)
-const GCOL=['#ffd400','#00e5ff','#ff4fd8','#7cff4f','#ff6b6b','#4f8dff','#ffffff','#ffa64f','#b388ff','#00c896'];
+const GCOL=['#ffd400','#00e5ff','#ff4fd8','#7cff4f','#ff6b6b','#4f8dff','#ffffff','#ffa64f','#b388ff','#00c896','#ff9ec7','#c6ff00','#40c4ff','#ffab91','#e040fb','#a1887f'];
 let groups=store.get('groups',[]);
 if((targets.some(t=>!t.g)||shapes.some(x=>!x.g))){ // ältere Daten ohne Gruppe
   if(!groups.find(g=>g.id==='g0')) groups.push({id:'g0',name:'Frühere Daten',color:GCOL[groups.length%GCOL.length],on:true});
   targets.forEach(t=>{if(!t.g)t.g='g0';}); shapes.forEach(x=>{if(!x.g)x.g='g0';});
 }
 function grp(id){return groups.find(g=>g.id===id);}
-function gOn(o){const g=grp(o.g); return !g||g.on;}
+function gOn(o){let g=grp(o.g); while(g){ if(!g.on) return false; g=g.parent?grp(g.parent):null; } return true;}
+function gDesc(id){const out=[id]; for(let i=0;i<out.length;i++) groups.forEach(x=>{if(x.parent===out[i]) out.push(x.id);}); return out;}
+function gDepth(g){let d=0; while(g&&g.parent){d++; g=grp(g.parent);} return d;}
+function gOrdered(){const res=[]; const walk=pid=>groups.filter(x=>(x.parent||null)===pid).forEach(x=>{res.push(x);walk(x.id);}); walk(null); return res;}
 function gCol(o){const g=grp(o.g); return g?g.color:'#ffd400';}
-function newGroup(name){const id='g'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+function newGroup(name,parent){const id='g'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
   const used=groups.map(g=>g.color), color=GCOL.find(c=>!used.includes(c))||GCOL[groups.length%GCOL.length];
-  const g={id,name,color,on:true}; groups.push(g); return g;}
+  const g={id,name,color,on:true,parent:parent||null}; groups.push(g); return g;}
 function manualGroup(){let g=groups.find(x=>x.id==='gm'); if(!g){g={id:'gm',name:'Eigene Punkte',color:'#3fa7ff',on:true};groups.push(g);} return g;}
 function saveGroups(){store.set('groups',groups);}       // {name,lat,lon,h,done}
 let recorded=store.get('rec',[]);
@@ -1217,8 +1234,14 @@ $('fileKml').onchange=async e=>{
       const xml=await f.text();
       const pts=KML.parse(xml,{vertices:true,zone:S.zone});
       const gg=newGroup(f.name.replace(/\.km[lz]$/i,''));
-      shapes.push(...KML.shapes(xml).map(x=>({...x,g:gg.id})));
-      pts.forEach(p=>targets.push({name:p.name,lat:p.lat,lon:p.lon,h:p.h,done:false,vtx:!!p.vtx,g:gg.id}));
+      const fmap={};
+      const gid=fp=>{ // Untergruppe je Ordnerpfad
+        let pid=gg.id, key='';
+        for(const nm of fp||[]){ key+='/'+nm; if(!fmap[key]) fmap[key]=newGroup(nm,pid).id; pid=fmap[key]; }
+        return pid;
+      };
+      shapes.push(...KML.shapes(xml).map(x=>{const g=gid(x.fp); delete x.fp; return {...x,g};}));
+      pts.forEach(p=>targets.push({name:p.name,lat:p.lat,lon:p.lon,h:p.h,done:false,vtx:!!p.vtx,g:gid(p.fp)}));
       n+=pts.length; nReal+=pts.filter(p=>!p.vtx).length;
     }catch(err){toast(f.name+': '+err.message,true);}
   }
@@ -1250,13 +1273,15 @@ function orderT(){
 }
 function renderGroups(){
   const used=new Set([...targets.map(t=>t.g),...shapes.map(x=>x.g)]);
-  groups=groups.filter(g=>used.has(g.id)); saveGroups();
+  groups=groups.filter(g=>gDesc(g.id).some(id=>used.has(id))); saveGroups();
   $('grpBox').hidden=!groups.length; $('bigGrp').hidden=!groups.length;
   for(const box of [$('grpList'),$('bigGrpBox')]){
     box.innerHTML='';
-    for(const g of groups){
-      const np=targets.filter(t=>t.g===g.id&&!t.vtx).length, ns=shapes.filter(x=>x.g===g.id).length;
-      const row=document.createElement('div'); row.className='item'; row.style.padding='6px 4px';
+    for(const g of gOrdered()){
+      const ids=new Set(gDesc(g.id));
+      const np=targets.filter(t=>ids.has(t.g)&&!t.vtx).length, ns=shapes.filter(x=>ids.has(x.g)).length;
+      const row=document.createElement('div'); row.className='item'; row.style.padding='6px 4px'; row.style.paddingLeft=(4+gDepth(g)*22)+'px';
+      const pOff=g.parent&&!gOn({g:g.parent}); if(pOff) row.style.opacity='.45';
       row.innerHTML=`<label style="display:flex;align-items:center;gap:8px;flex:1;margin:0;color:var(--txt);font-size:15px"><input type="checkbox" style="width:22px;height:22px;flex:0 0 auto"><span style="width:16px;height:16px;border-radius:4px;flex:0 0 auto;border:1px solid #000"></span><span class="gn" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span></label><span class="d"></span>`;
       row.querySelector('input').checked=g.on;
       row.querySelector('span[style*="border-radius"]').style.background=g.color;
@@ -1267,8 +1292,9 @@ function renderGroups(){
         shpActive=-2; renderTargets(); renderNav(); if(bigVisible()) drawBig();};
       if(box.id==='grpList'){
         const del=document.createElement('button'); del.textContent='✕'; del.style.flex='0 0 auto'; del.style.marginLeft='6px';
-        del.onclick=()=>{if(!confirm('Gruppe „'+g.name+'“ mit allen Punkten, Linien und Flächen entfernen?'))return;
-          targets=targets.filter(t=>t.g!==g.id); shapes=shapes.filter(x=>x.g!==g.id); groups=groups.filter(x=>x!==g);
+        del.onclick=()=>{if(!confirm((g.parent?'Ordner':'Gruppe')+' „'+g.name+'“ mit allen Punkten, Linien und Flächen entfernen?'))return;
+          const ids=new Set(gDesc(g.id));
+          targets=targets.filter(t=>!ids.has(t.g)); shapes=shapes.filter(x=>!ids.has(x.g)); groups=groups.filter(x=>!ids.has(x.id));
           sel=null; shapeSel=-1; shapeGuide=false; store.set('targets',targets); store.set('shapes',shapes); store.set('sel',null); store.set('shapeSel',-1); saveGroups();
           shpActive=-2; renderTargets(); renderNav();};
         row.appendChild(del);
