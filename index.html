@@ -175,7 +175,15 @@ pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:
       </div>
     </div>
     <div style="margin-top:8px"><label>Kommentar zum nächsten Punkt (optional)</label><textarea id="rNote" rows="2" placeholder="z. B. Grenzstein beschädigt, Rohr DN 150 …" style="width:100%;background:#0f1317;border:1px solid var(--line);border-radius:8px;padding:8px;color:inherit;font:inherit;resize:vertical"></textarea></div>
+    <div id="offBox" style="margin-top:8px;border:1px dashed var(--line);border-radius:8px;padding:8px">
+      <label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--txt);font-size:14px"><input type="checkbox" id="offOn" autocomplete="off" style="width:22px;height:22px;flex:0 0 auto"> Punkt in Blickrichtung verschieben (gilt nur für den nächsten Punkt)</label>
+      <div id="offCfg" hidden style="margin-top:8px">
+        <div class="row"><label style="flex:0 0 auto;margin:0">Versatz (cm, negativ = nach hinten)</label><input id="offCm" type="number" step="1" style="flex:0 0 90px"></div>
+        <div id="offInfo" style="margin-top:6px;font-size:14px"></div>
+      </div>
+    </div>
     <div style="margin-top:10px"><button id="btnRec" class="pri big">Punkt speichern</button></div>
+    <div id="hereInfo" style="margin-top:8px;padding:6px 8px;border-radius:8px;font-size:14px;border:1px solid var(--line)"></div>
     <div id="recInfo" class="hint" style="margin-top:6px"></div>
     <button id="btnRecPhoto" class="big" hidden style="margin-top:8px">📷 Foto zu …</button>
     <input type="file" id="filePhoto" accept="image/*" capture="environment" hidden>
@@ -185,6 +193,7 @@ pre#log{font-size:11px;max-height:30vh;overflow:auto;background:#0f1317;padding:
     </div>
   </div>
   <div class="card">
+    <div id="expState" style="padding:6px 8px;border-radius:8px;font-size:14px;margin-bottom:8px;border:1px solid var(--line)"></div>
     <label>Dateiname für den Export</label>
     <div class="row"><input id="expName" placeholder="z. B. Baufeld-A_Grenzpunkte"></div>
     <label style="display:flex;align-items:center;gap:8px;margin:6px 0 8px;color:var(--txt)"><input type="checkbox" id="expStamp" style="width:20px;height:20px;flex:0 0 auto"> Datum und Uhrzeit anhängen</label>
@@ -535,7 +544,7 @@ const KML = (() => {
       <Data name="Fix"><value>${esc(NMEA.Q[p.q]||p.q)}</value></Data>
       <Data name="Sats"><value>${p.sats}</value></Data>
       <Data name="Sigma_m"><value>${p.sig!=null?p.sig.toFixed(3):''}</value></Data>
-      <Data name="Zeit"><value>${p.time}</value></Data>${p.code?`\n      <Data name="Code"><value>${esc(p.code)}</value></Data>`:''}${p.note?`\n      <Data name="Kommentar"><value>${esc(p.note)}</value></Data>`:''}${p.photoFiles&&p.photoFiles.length?`\n      <Data name="Fotos"><value>${esc(p.photoFiles.join(', '))}</value></Data>`:''}
+      <Data name="Zeit"><value>${p.time}</value></Data>${p.code?`\n      <Data name="Code"><value>${esc(p.code)}</value></Data>`:''}${p.note?`\n      <Data name="Kommentar"><value>${esc(p.note)}</value></Data>`:''}${p.off?`\n      <Data name="Versatz_m"><value>${p.off.d.toFixed(3)}</value></Data>\n      <Data name="Versatz_Richtung_Grad"><value>${p.off.brg}</value></Data>`:''}${p.photoFiles&&p.photoFiles.length?`\n      <Data name="Fotos"><value>${esc(p.photoFiles.join(', '))}</value></Data>`:''}
     </ExtendedData>
     <Point><coordinates>${p.lon.toFixed(9)},${p.lat.toFixed(9)},${p.h!=null?p.h.toFixed(3):0}</coordinates></Point>
   </Placemark>`).join('\n');
@@ -560,7 +569,7 @@ const store={
   get(k,def){try{const v=localStorage.getItem('s900_'+k);return v?JSON.parse(v):def;}catch(e){return def;}},
   set(k,v){try{localStorage.setItem('s900_'+k,JSON.stringify(v));}catch(e){}}
 };
-const S=Object.assign({expName:'',expStamp:true,bigLayer:'basemap',bigFollow:false,view:'pts',ltol:0.10,pos:'auto',map:'off',zone:33,decl:5.0,tol:0.05,pole:0,near:2,vert:1,hdgMode:'compass',sort:'file'},store.get('set',{}));
+const S=Object.assign({offCm:30,expName:'',expStamp:true,bigLayer:'basemap',bigFollow:false,view:'pts',ltol:0.10,pos:'auto',map:'off',zone:33,decl:5.0,tol:0.05,pole:0,near:2,vert:1,hdgMode:'compass',sort:'file'},store.get('set',{}));
 if(!S.posV2){S.pos='auto';S.posV2=1;try{localStorage.setItem('s900_set',JSON.stringify(S));}catch(e){}}
 let targets=store.get('targets',[]);
 let shapes=store.get('shapes',[]);
@@ -614,6 +623,7 @@ function initSettings(){
   $('mapMode').onchange=e=>{S.map=e.target.value;saveSet();setBasemap();};
   $('sortT').onchange=e=>{S.sort=e.target.value;saveSet();renderTargets();};
   $('expName').value=S.expName; $('expStamp').checked=S.expStamp;
+  $('offCm').value=S.offCm; $('offOn').checked=false; // Versatz ist nach jedem Start aus
   $('expName').onchange=e=>{S.expName=e.target.value.trim();saveSet();};
   $('expStamp').onchange=e=>{S.expStamp=e.target.checked;saveSet();};
   const saveRec=()=>store.set('recset',{prefix:$('rPrefix').value,next:parseInt($('rNext').value,10)||1,avg:$('rAvg').value});
@@ -899,7 +909,7 @@ async function keepAwake(){try{if('wakeLock' in navigator&&!wakeLock){wakeLock=a
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&source!=='none')keepAwake();});
 
 /* ---------- Anzeige ---------- */
-function render(){renderTilt();renderStatus();renderNav();renderTargetsLite();updateMap();}
+function render(){renderTilt();renderStatus();renderNav();renderTargetsLite();updateMap();renderRecState();if(offActive())renderOff();}
 function renderStatus(){
   $('cSrc').textContent=source==='bt'?((rx.label||nat.name||'GNSS')+(nat.kind==='tcp'?' · WLAN':nat.kind==='bt'&&nat.on?' · BT':'')):source==='geo'?'Handy-GPS':nat.busy?'verbinde …':'nicht verbunden';
   $('cSrc').className='chip'+(source==='bt'?' ok':source==='geo'?' warn':'');
@@ -1372,21 +1382,80 @@ $('btnNext').onclick=()=>{
 $('btnAhead').onclick=()=>aheadShape();
 
 /* ---------- Aufnahme ---------- */
+/* ---------- Versatz in Blickrichtung (nur für den nächsten Punkt) ---------- */
+function viewDir(){
+  if(compass!=null&&Date.now()-compassAt<3000) return {h:(compass+S.decl+360)%360,src:'Kompass'};
+  if(course!=null&&speed>0.3) return {h:course,src:'Laufrichtung'};
+  return null;
+}
+function offActive(){return $('offOn').checked;}
+function offPreview(){ // aktuelle Position, ggf. mit Versatz
+  if(!hasPos()) return null;
+  if(!offActive()) return {lat:fix.lat,lon:fix.lon};
+  const d=(parseFloat($('offCm').value)||0)/100, v=viewDir(); if(!v||!d) return null;
+  const r=v.h*Math.PI/180; return GEO.offset(fix,d*Math.sin(r),d*Math.cos(r));
+}
+function renderOff(){
+  const on=offActive(), box=$('offBox'), b=$('btnRec');
+  $('offCfg').hidden=!on;
+  box.style.background=on?'#41300c':''; box.style.borderColor=on?'var(--warn)':'var(--line)'; box.style.borderStyle=on?'solid':'dashed';
+  if(avgJob) return;
+  if(on){
+    const cm=parseFloat($('offCm').value)||0, v=viewDir();
+    $('offInfo').textContent=!cm?'Bitte Versatz eingeben.':!v?'Keine Blickrichtung – Kompass nicht verfügbar. Handy flach halten, ggf. Kalibrierung (Acht) durchführen.'
+      :`Richtung ${fmt(v.h,0)}° (${v.src}) → Punkt wird ${fmt(Math.abs(cm),0)} cm ${cm>=0?'vor':'hinter'} dir gespeichert. Handy in Blickrichtung halten.`;
+    b.textContent=`⚠ Punkt MIT Versatz ${fmt(cm,0)} cm speichern`; b.style.background='var(--warn)'; b.style.borderColor='var(--warn)';
+  }else{ b.textContent='Punkt speichern'; b.style.background=''; b.style.borderColor=''; }
+}
+$('offOn').onchange=()=>{ if(offActive()) startCompass(); renderOff(); renderRecState(true); };
+$('offCm').oninput=()=>{ const v=parseFloat($('offCm').value); if(isFinite(v)){S.offCm=v;saveSet();} renderOff(); renderRecState(true); };
+// Status: hier schon gespeichert? / Liste exportiert?
+function recSig(){let h=5381; const t=JSON.stringify(recorded.map(p=>[p.id,p.name,p.code,p.note,p.lat,p.lon,(p.photos||[]).length])); for(let i=0;i<t.length;i++) h=((h<<5)+h+t.charCodeAt(i))|0; return h;}
+function markExported(kind){store.set('expState',{sig:recSig(),ids:recorded.map(p=>p.id),at:new Date().toLocaleString('de-DE'),kind}); renderRecState(true);}
+let lastRecState=0;
+function renderRecState(force){
+  if(!force&&Date.now()-lastRecState<700) return; lastRecState=Date.now();
+  // i) aktuelle Position schon gespeichert?
+  const hi=$('hereInfo'), pp=offPreview();
+  if(!hasPos()){hi.textContent='Keine Position.';hi.style.background='';hi.style.borderColor='var(--line)';}
+  else if(!pp){hi.textContent='Versatz-Position nicht bestimmbar.';hi.style.background='';hi.style.borderColor='var(--line)';}
+  else{
+    let best=null; recorded.forEach(r=>{const d=GEO.delta(pp,r).d; if(!best||d<best.d) best={p:r,d};});
+    const lim=Math.max(0.10,2*S.tol);
+    if(best&&best.d<=lim){hi.textContent=`✓ Hier bereits gespeichert: ${best.p.name} (${fmt(best.d*100,0)} cm entfernt)`;hi.style.background='#123d26';hi.style.borderColor='var(--ok)';}
+    else{hi.textContent='○ Diese Position ist noch nicht gespeichert'+(best?` · nächster Punkt ${best.p.name} in ${best.d>=10?fmt(best.d,1):fmt(best.d,2)} m`:'');hi.style.background='';hi.style.borderColor='var(--line)';}
+  }
+  // ii) Liste als Datei gespeichert?
+  const es=store.get('expState',null), el=$('expState'), tab=document.querySelector('nav button[data-t="rec"]');
+  if(!recorded.length){el.textContent='Keine aufgenommenen Punkte.';el.style.background='';el.style.borderColor='var(--line)';tab.textContent='Aufnahme';return;}
+  const ids=new Set(es?es.ids:[]), neu=recorded.filter(p=>!ids.has(p.id)).length, same=es&&es.sig===recSig();
+  if(same){el.textContent=`✓ Alle ${recorded.length} Punkte exportiert (${es.kind}, ${es.at})`;el.style.background='#123d26';el.style.borderColor='var(--ok)';tab.textContent='Aufnahme';}
+  else{el.textContent=`⚠ Nicht exportiert: `+(neu?`${neu} neue${neu===1?"r Punkt":" Punkte"}`:'')+(neu&&es?' · ':'')+(es&&!neu?'Änderungen seit dem letzten Export':(es?'weitere Änderungen':''))+(es?` (letzter Export ${es.at})`:' – noch nie exportiert');
+    el.style.background='#41300c';el.style.borderColor='var(--warn)';tab.textContent='Aufnahme ●';}
+}
+
 $('btnRec').onclick=()=>{
   if(avgJob) return;
+  let off=null;
+  if(offActive()){
+    const cm=parseFloat($('offCm').value)||0, v=viewDir();
+    if(!cm){toast('Versatz ist 0 – bitte Wert eingeben oder Versatz ausschalten.',true);return;}
+    if(!v){toast('Keine Blickrichtung (Kompass) – Punkt NICHT gespeichert.',true);return;}
+    off={d:cm/100,brg:v.h,src:v.src};
+  }
   if(!hasPos()){toast('Keine Position.',true);return;}
   if(source==='bt'&&fix.q!==4&&!confirm(`Kein RTK-Fix (aktuell: ${NMEA.Q[fix.q]||fix.q}). Trotzdem speichern?`)) return;
   const secs=parseInt($('rAvg').value,10)||0;
-  if(!secs){savePoint([{...fix}]);return;}
+  if(!secs){savePoint([{...fix}],off);return;}
   avgJob={samples:[],end:Date.now()+secs*1000};
   $('btnRec').disabled=true;
   const tick=()=>{
     const left=Math.ceil((avgJob.end-Date.now())/1000);
     if(left>0){$('btnRec').textContent=`Mittele … ${left} s (${avgJob.samples.length} Epochen)`;setTimeout(tick,250);return;}
     const s=avgJob.samples; avgJob=null;
-    $('btnRec').disabled=false; $('btnRec').textContent='Punkt speichern';
+    $('btnRec').disabled=false; renderOff();
     if(!s.length){toast('Keine Epochen empfangen.',true);return;}
-    savePoint(s);
+    savePoint(s,off);
   };
   tick();
 };
@@ -1428,27 +1497,31 @@ $('photoDel').onclick=async()=>{
   $('photoView').hidden=true; renderRec();
 };
 
-function savePoint(s){
-  const lat=s.reduce((a,b)=>a+b.lat,0)/s.length, lon=s.reduce((a,b)=>a+b.lon,0)/s.length;
+function savePoint(s,off){
+  let lat=s.reduce((a,b)=>a+b.lat,0)/s.length, lon=s.reduce((a,b)=>a+b.lon,0)/s.length;
+  const raw={lat,lon};
+  if(off){const r=off.brg*Math.PI/180, q=GEO.offset(raw,off.d*Math.sin(r),off.d*Math.cos(r)); lat=q.lat; lon=q.lon;}
   const alts=s.filter(x=>x.alt!=null&&isFinite(x.alt));
   const alt=alts.length?alts.reduce((a,b)=>a+b.alt,0)/alts.length-S.pole:null;
   let spread=null;
-  if(s.length>1){const c={lat,lon};spread=Math.sqrt(s.reduce((a,b)=>{const d=GEO.delta(c,b);return a+d.d*d.d;},0)/s.length);}
+  if(s.length>1){const c=raw;spread=Math.sqrt(s.reduce((a,b)=>{const d=GEO.delta(c,b);return a+d.d*d.d;},0)/s.length);}
   const last=s[s.length-1];
   const qs=Math.min(...s.map(x=>x.q===4?0:x.q===5?1:2)); const worstQ=s.some(x=>x.q!==last.q)?Math.max(...s.map(x=>x.q===4?0:x.q===5?1:x.q===2?2:3)):null;
   const zone=S.zone, u=GEO.toUTM(lat,lon,zone);
   const nr=parseInt($('rNext').value,10)||1;
   const p={name:$('rPrefix').value+nr, code:$('rCode').value.trim(), note:$('rNote').value.trim(), lat, lon, h:alt, E:u.E, N:u.N, zone,
     q:last.q, mixed:worstQ!=null, sats:last.sats, sig:spread??last.sig??null, n:s.length,
-    time:new Date().toLocaleString('de-DE'), src:source, id:Date.now().toString(36)+Math.random().toString(36).slice(2,6), photos:[]};
+    time:new Date().toLocaleString('de-DE'), src:source, id:Date.now().toString(36)+Math.random().toString(36).slice(2,6), photos:[], off:off?{d:off.d,brg:Math.round(off.brg*10)/10,src:off.src,lat:raw.lat,lon:raw.lon}:null};
   recorded.push(p); store.set('rec',recorded); $('rNote').value=''; drawFeatures();
   $('rNext').value=nr+1; store.set('recset',{prefix:$('rPrefix').value,next:nr+1,avg:$('rAvg').value});
   try{navigator.vibrate&&navigator.vibrate(80);}catch(e){}
   $('btnRecPhoto').hidden=false; $('btnRecPhoto').textContent='📷 Foto zu '+p.name;
-  $('recInfo').textContent=`${p.name} gespeichert: E ${fmt(u.E,3)} N ${fmt(u.N,3)}`+(s.length>1?` · ${s.length} Epochen, Streuung ${fmt(spread,3)} m`:'')+(p.mixed?' · Achtung: Fix-Status wechselte während der Mittelung':'');
+  if(off){$('offOn').checked=false; renderOff();} // Versatz gilt nur für diesen einen Punkt
+  $('recInfo').textContent=`${p.name} gespeichert`+(off?` (mit Versatz ${fmt(off.d*100,0)} cm, ${fmt(off.brg,0)}°)`:'')+`: E ${fmt(u.E,3)} N ${fmt(u.N,3)}`+(s.length>1?` · ${s.length} Epochen, Streuung ${fmt(spread,3)} m`:'')+(p.mixed?' · Achtung: Fix-Status wechselte während der Mittelung':'');
   renderRec();
 }
 function renderRec(){
+  setTimeout(()=>renderRecState(true),0);
   const L=$('rList'); L.innerHTML='';
   $('rCount').textContent=recorded.length?recorded.length+' Punkte aufgenommen.':'Noch keine Punkte aufgenommen.';
   recorded.slice().reverse().forEach((p,ri)=>{
@@ -1456,7 +1529,7 @@ function renderRec(){
     const u=GEO.toUTM(p.lat,p.lon,S.zone);
     el.innerHTML=`<div style="flex:1"><div class="nm"></div><div class="mut">E ${fmt(u.E,3)} · N ${fmt(u.N,3)} · H ${fmt(p.h,3)}<br>${NMEA.Q[p.q]||p.q}${p.sig!=null?' · ± '+fmt(p.sig,3)+' m':''}${p.n>1?' · '+p.n+' Ep.':''}</div><div class="nt" style="font-size:13px;font-style:italic;margin-top:3px;white-space:pre-wrap"></div><div class="th" style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px"></div></div><button class="ed" style="flex:0 0 auto">✎</button><button class="ph" style="flex:0 0 auto">📷</button><button class="rm" style="flex:0 0 auto">✕</button>`;
     el.querySelector('.nm').textContent=p.name+(p.code?' – '+p.code:'')+(p.photos&&p.photos.length?'  ('+p.photos.length+' Foto'+(p.photos.length>1?'s':'')+')':'');
-    el.querySelector('.nt').textContent=p.note||'';
+    el.querySelector('.nt').textContent=(p.off?`↗ Versatz ${fmt(p.off.d*100,0)} cm Richtung ${fmt(p.off.brg,0)}° (${p.off.src})`+(p.note?'\n':''):'')+(p.note||'');
     el.querySelector('.ed').onclick=()=>{const v=prompt('Kommentar zu '+p.name+':',p.note||''); if(v===null) return; p.note=v.trim(); store.set('rec',recorded); renderRec();};
     el.querySelector('.ph').onclick=()=>takePhoto(p);
     el.querySelector('.rm').onclick=async()=>{if(confirm(p.name+(p.photos&&p.photos.length?' und seine Fotos':'')+' löschen?')){for(const k of p.photos||[]) try{await PH.del(k);}catch(e){} recorded.splice(i,1);store.set('rec',recorded);renderRec();}};
@@ -1484,7 +1557,7 @@ function download(name,text,type){
 $('btnExpKml').onclick=()=>{
   if(!recorded.length){toast('Keine Punkte.');return;}
   const pts=recorded.map(p=>{const u=GEO.toUTM(p.lat,p.lon,S.zone);return {...p,E:u.E,N:u.N,zone:S.zone};});
-  download(expBase()+'.kml',KML.build(pts,expTitle()),'application/vnd.google-earth.kml+xml');
+  download(expBase()+'.kml',KML.build(pts,expTitle()),'application/vnd.google-earth.kml+xml'); markExported('KML');
 };
 $('btnExpKmz').onclick=async()=>{
   if(!recorded.length){toast('Keine Punkte.');return;}
@@ -1500,17 +1573,17 @@ $('btnExpKmz').onclick=async()=>{
     pts.push({...p,E:u.E,N:u.N,zone:S.zone,photoFiles:names});
   }
   files.unshift({name:'doc.kml',data:new TextEncoder().encode(KML.build(pts,expTitle()))});
-  download(expBase()+'.kmz',ZIP.build(files),'application/vnd.google-earth.kmz');
+  download(expBase()+'.kmz',ZIP.build(files),'application/vnd.google-earth.kmz'); markExported('KMZ');
 };
 $('btnExpCsv').onclick=()=>{
   if(!recorded.length){toast('Keine Punkte.');return;}
   const c=v=>v==null||!isFinite(v)?'':String(v).replace('.',',');
-  const rows=[`Name;Code;Ost (UTM${S.zone});Nord;Höhe;Breite;Länge;Fix;Satelliten;Sigma/Streuung (m);Epochen;Zeit;Fotos;Kommentar`];
+  const rows=[`Name;Code;Ost (UTM${S.zone});Nord;Höhe;Breite;Länge;Fix;Satelliten;Sigma/Streuung (m);Epochen;Zeit;Fotos;Kommentar;Versatz (m);Versatz-Richtung (°)`];
   for(const p of recorded){
     const u=GEO.toUTM(p.lat,p.lon,S.zone);
-    rows.push([p.name,p.code||'',c(u.E.toFixed(3)),c(u.N.toFixed(3)),c(p.h!=null?p.h.toFixed(3):null),c(p.lat.toFixed(9)),c(p.lon.toFixed(9)),NMEA.Q[p.q]||p.q,isFinite(p.sats)?p.sats:'',c(p.sig!=null?p.sig.toFixed(3):null),p.n,p.time,(p.photos||[]).length,(p.note||'').replace(/\r?\n/g,' ')].map(v=>/[;"]/.test(String(v))?'"'+String(v).replace(/"/g,'""')+'"':v).join(';'));
+    rows.push([p.name,p.code||'',c(u.E.toFixed(3)),c(u.N.toFixed(3)),c(p.h!=null?p.h.toFixed(3):null),c(p.lat.toFixed(9)),c(p.lon.toFixed(9)),NMEA.Q[p.q]||p.q,isFinite(p.sats)?p.sats:'',c(p.sig!=null?p.sig.toFixed(3):null),p.n,p.time,(p.photos||[]).length,(p.note||'').replace(/\r?\n/g,' '),p.off?c(p.off.d.toFixed(3)):'',p.off?c(p.off.brg.toFixed(1)):''].map(v=>/[;"]/.test(String(v))?'"'+String(v).replace(/"/g,'""')+'"':v).join(';'));
   }
-  download(expBase()+'.csv','﻿'+rows.join('\r\n')+'\r\n','text/csv');
+  download(expBase()+'.csv','﻿'+rows.join('\r\n')+'\r\n','text/csv'); markExported('CSV');
 };
 
 /* ---------- Start ---------- */
